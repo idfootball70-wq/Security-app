@@ -550,12 +550,24 @@ class GuardLinkViewModel(
                     val myId = _localDeviceId.value
                     if (myId.isNotBlank()) {
                         repository.upsertActiveCameraSession(myId, requestedFacing)
+                        val hasCamPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+                            context,
+                            android.Manifest.permission.CAMERA
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                        if (hasCamPerm) {
+                            GuardLinkForegroundService.startCameraStream(context, currentUserId, myId, requestedFacing)
+                            repository.updateDeviceFlags(
+                                deviceId = myId,
+                                deviceName = android.os.Build.MODEL,
+                                updates = mapOf("cameraActive" to true, "cameraConsent" to true)
+                            )
+                        }
                     }
                     "Live $requestedFacing camera stream started"
                 }
                 CommandType.CAMERA_STOP -> {
                     _remoteCameraRequestFacing.value = null
-                    GuardLinkForegroundService.stop(context)
+                    GuardLinkForegroundService.stopCameraStream(context)
                     val myId = _localDeviceId.value
                     if (myId.isNotBlank()) {
                         repository.stopCameraSessionDoc(myId)
@@ -682,14 +694,14 @@ class GuardLinkViewModel(
         viewModelScope.launch {
             val deviceId = _localDeviceId.value.ifBlank { return@launch }
             _remoteCameraRequestFacing.value = facing
-            GuardLinkForegroundService.startCameraIndicator(context)
+            GuardLinkForegroundService.startCameraStream(context, currentUserId, deviceId, facing)
             repository.upsertActiveCameraSession(deviceId, facing)
             repository.updateDeviceFlags(
                 deviceId = deviceId,
                 deviceName = android.os.Build.MODEL,
                 updates = mapOf("cameraActive" to true, "cameraConsent" to true),
                 auditAction = "CAMERA_PREVIEW_STARTED",
-                auditDetails = "Consented $facing camera live stream active with status notification",
+                auditDetails = "Consented $facing camera live stream active in background service with status notification",
                 severity = "WARNING"
             )
             _events.tryEmit("Camera live stream active ($facing) — notification shown")
@@ -715,7 +727,7 @@ class GuardLinkViewModel(
         viewModelScope.launch {
             _remoteCameraRequestFacing.value = null
             val deviceId = _localDeviceId.value.ifBlank { return@launch }
-            GuardLinkForegroundService.stop(context)
+            GuardLinkForegroundService.stopCameraStream(context)
             repository.stopCameraSessionDoc(deviceId)
             repository.updateDeviceFlags(
                 deviceId = deviceId,

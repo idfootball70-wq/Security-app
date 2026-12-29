@@ -165,11 +165,13 @@ fun ManagedDeviceScreen(
             cameraLens = targetLens
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                 showCameraPreview = true
-                onStartCameraSession(remoteCameraRequestFacing)
+                if (!sessionState.cameraActive || sessionState.cameraFacing != remoteCameraRequestFacing) {
+                    onStartCameraSession(remoteCameraRequestFacing)
+                }
             } else {
                 cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
             }
-        } else if (showCameraPreview) {
+        } else if (showCameraPreview && !sessionState.cameraActive) {
             showCameraPreview = false
         }
     }
@@ -342,49 +344,26 @@ fun ManagedDeviceScreen(
                                     }
                                 },
                                 enabled = !isSyncing,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f).testTag("managed_sync_button")
                             ) {
                                 Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Sync & Monitor")
+                                Text("Sync", maxLines = 1, softWrap = false)
                             }
                             if (selfDevice != null) {
                                 OutlinedButton(
                                     onClick = { onDisconnect(selfDevice) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                     modifier = Modifier.weight(1f).testTag("managed_disconnect_button")
                                 ) {
                                     Icon(Icons.Rounded.LinkOff, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Disconnect", color = MaterialTheme.colorScheme.error)
+                                    Text("Disconnect", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
                     }
-                }
-            }
-
-            // Consented CameraX Live Preview
-            if (showCameraPreview) {
-                item {
-                    ConsentedCameraPreviewCard(
-                        lensFacing = cameraLens,
-                        onSwitchLens = {
-                            cameraLens = if (cameraLens == CameraSelector.LENS_FACING_BACK) {
-                                CameraSelector.LENS_FACING_FRONT
-                            } else {
-                                CameraSelector.LENS_FACING_BACK
-                            }
-                        },
-                        onPhotoCaptured = onPhotoCaptured,
-                        onLiveFrame = { bytes, seq ->
-                            val facingLabel = if (cameraLens == CameraSelector.LENS_FACING_FRONT) "FRONT" else "BACK"
-                            onLiveFrame(facingLabel, bytes, seq)
-                        },
-                        onStop = {
-                            showCameraPreview = false
-                            onStopCameraSession()
-                        }
-                    )
                 }
             }
 

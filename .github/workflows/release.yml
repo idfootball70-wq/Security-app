@@ -96,6 +96,12 @@ jobs:
             fi
           fi
 
+      - name: Restore fallback CI keystore cache
+        uses: actions/cache@v4
+        with:
+          path: .ci-keystore
+          key: safelink-ci-debug-keystore-v1
+
       - name: Prepare signing configuration
         id: signing
         env:
@@ -114,8 +120,9 @@ jobs:
             echo "mode=debug" >> "$GITHUB_OUTPUT"
             if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
               printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d ' \r\n' | base64 -d > debug.keystore
-              echo "sign_note=Installable **APK** signed with your \`DEBUG_KEYSTORE_BASE64\` secret." >> "$GITHUB_OUTPUT"
-              echo "Using DEBUG_KEYSTORE_BASE64 secret."
+              SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk '/SHA1:/{print $2; exit}')
+              echo "sign_note=Installable **APK** signed with your permanent \`DEBUG_KEYSTORE_BASE64\` secret (SHA-1: \`${SHA1}\`)." >> "$GITHUB_OUTPUT"
+              echo "Using DEBUG_KEYSTORE_BASE64 secret (SHA-1: $SHA1)."
             elif [ -f "debug.keystore.base64" ]; then
               tr -d ' \r\n' < debug.keystore.base64 | base64 -d > debug.keystore
               echo "sign_note=Installable **APK** signed with project \`debug.keystore.base64\`." >> "$GITHUB_OUTPUT"
@@ -123,10 +130,16 @@ jobs:
             elif [ -f "debug.keystore" ]; then
               echo "sign_note=Installable **APK** signed with repository \`debug.keystore\`." >> "$GITHUB_OUTPUT"
               echo "Using debug.keystore from repository."
+            elif [ -f ".ci-keystore/debug.keystore" ]; then
+              cp .ci-keystore/debug.keystore debug.keystore
+              SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk '/SHA1:/{print $2; exit}')
+              echo "sign_note=Installable **APK** signed with cached CI keystore (same SHA-1 kept across updates: \`${SHA1}\`)." >> "$GITHUB_OUTPUT"
+              echo "Reusing cached CI keystore (SHA-1: $SHA1)."
             else
-              echo "Generating temporary debug.keystore for CI build..."
+              echo "Generating reusable CI debug.keystore (will be cached across future runs)..."
+              mkdir -p .ci-keystore
               keytool -genkeypair -noprompt \
-                -keystore debug.keystore \
+                -keystore .ci-keystore/debug.keystore \
                 -storepass android \
                 -alias androiddebugkey \
                 -keypass android \
@@ -134,9 +147,10 @@ jobs:
                 -keysize 2048 \
                 -validity 10000 \
                 -dname "CN=Android Debug,O=Android,C=US"
+              cp .ci-keystore/debug.keystore debug.keystore
               SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk '/SHA1:/{print $2; exit}')
-              echo "sign_note=Installable **APK** built automatically (temporary CI keystore SHA-1: \`${SHA1}\`). To keep Google Sign-In working consistently across builds, add \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, and \`KEY_PASSWORD\` (or \`DEBUG_KEYSTORE_BASE64\`) in **Settings → Secrets → Actions** and register that keystore SHA-1 in Firebase Console." >> "$GITHUB_OUTPUT"
-              echo "Generated temporary debug.keystore (SHA-1: $SHA1)."
+              echo "sign_note=Installable **APK** built with a cached CI keystore (SHA-1: \`${SHA1}\`). Add this SHA-1 **once** in Firebase Console (\`com.aistudio.safelink.vntkqp\`). For permanent storage beyond GitHub's 7-day cache retention, add \`DEBUG_KEYSTORE_BASE64\` (or \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, \`KEY_PASSWORD\`) in **Settings → Secrets → Actions**." >> "$GITHUB_OUTPUT"
+              echo "Generated & cached CI debug.keystore (SHA-1: $SHA1)."
             fi
           fi
 
