@@ -203,7 +203,7 @@ fun LiveCameraViewerDialog(
                                 text = if (session?.state == "STOPPED") {
                                     "The camera stream has stopped."
                                 } else {
-                                    "Waiting for live feed from ${targetDevice.displayName()}…\nMake sure SafeLink is open in Managed Device mode and Camera permission is granted."
+                                    "Waiting for live feed from ${targetDevice.displayName()}…\nMake sure DevicePulse is open in Managed Device mode and Camera permission is granted."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.85f),

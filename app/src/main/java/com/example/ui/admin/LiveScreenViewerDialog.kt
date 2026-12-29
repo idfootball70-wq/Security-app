@@ -195,7 +195,7 @@ fun LiveScreenViewerDialog(
                                 text = if (session?.state == "STOPPED") {
                                     "Screen sharing has stopped on ${targetDevice.displayName()}."
                                 } else {
-                                    "Waiting for live screen from ${targetDevice.displayName()}…\nOpen SafeLink on the target phone and accept Android's Screen Capture prompt once. Once active, it continues streaming in the background."
+                                    "Waiting for live screen from ${targetDevice.displayName()}…\nOpen DevicePulse on the target phone and accept Android's Screen Capture prompt once. Once active, it continues streaming in the background."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.85f),

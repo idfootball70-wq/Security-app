@@ -100,7 +100,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ci-keystore
-          key: safelink-ci-debug-keystore-v1
+          key: devicepulse-ci-debug-keystore-v1
 
       - name: Prepare signing configuration
         id: signing
@@ -149,7 +149,7 @@ jobs:
                 -dname "CN=Android Debug,O=Android,C=US"
               cp .ci-keystore/debug.keystore debug.keystore
               SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk '/SHA1:/{print $2; exit}')
-              echo "sign_note=Installable **APK** built with a cached CI keystore (SHA-1: \`${SHA1}\`). Add this SHA-1 **once** in Firebase Console (\`com.aistudio.safelink.vntkqp\`). For permanent storage beyond GitHub's 7-day cache retention, add \`DEBUG_KEYSTORE_BASE64\` (or \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, \`KEY_PASSWORD\`) in **Settings → Secrets → Actions**." >> "$GITHUB_OUTPUT"
+              echo "sign_note=Installable **APK** built with a cached CI keystore (SHA-1: \`${SHA1}\`). Add this SHA-1 **once** in Firebase Console (\`com.aistudio.devicepulse.qzrkmx\`). For permanent storage beyond GitHub's 7-day cache retention, add \`DEBUG_KEYSTORE_BASE64\` (or \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, \`KEY_PASSWORD\`) in **Settings → Secrets → Actions**." >> "$GITHUB_OUTPUT"
               echo "Generated & cached CI debug.keystore (SHA-1: $SHA1)."
             fi
           fi
@@ -177,10 +177,10 @@ jobs:
         run: |
           mkdir -p release-artifacts
           if [ "$SIGN_MODE" = "release" ]; then
-            cp app/build/outputs/apk/release/*.apk release-artifacts/SafeLink-release.apk
-            cp app/build/outputs/bundle/release/*.aab release-artifacts/SafeLink-release.aab
+            cp app/build/outputs/apk/release/*.apk release-artifacts/DevicePulse-release.apk
+            cp app/build/outputs/bundle/release/*.aab release-artifacts/DevicePulse-release.aab
           else
-            cp app/build/outputs/apk/debug/*.apk release-artifacts/SafeLink-debug.apk
+            cp app/build/outputs/apk/debug/*.apk release-artifacts/DevicePulse-debug.apk
           fi
           echo "notes=${SIGN_NOTE}" >> "$GITHUB_OUTPUT"
 
@@ -189,14 +189,14 @@ jobs:
           elif [ "$REF_TYPE" = "tag" ]; then
             TAG="$REF_NAME"
           else
-            TAG="v1.0.${RUN_NUMBER}"
+            TAG="v2.0.${RUN_NUMBER}"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: safelink-${{ steps.meta.outputs.tag }}
+          name: devicepulse-${{ steps.meta.outputs.tag }}
           path: release-artifacts/*
           retention-days: 30
 
@@ -204,7 +204,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: "SafeLink ${{ steps.meta.outputs.tag }}"
+          name: "DevicePulse ${{ steps.meta.outputs.tag }}"
           body: |
             ${{ steps.meta.outputs.notes }}
 

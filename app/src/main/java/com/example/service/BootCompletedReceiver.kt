@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * Restores SafeLink's visible Managed Device monitoring foreground service after
+ * Restores DevicePulse's visible Managed Device monitoring foreground service after
  * a device reboot or app update when the owner has signed in and enabled auto-reconnect.
  * All previously granted Android permissions, SAF folder URIs, DataStore approvals,
  * and Firebase Auth sessions persist automatically across reboots.
@@ -40,7 +40,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
 
                 GuardLinkForegroundService.startMonitor(
                     context = appContext,
-                    label = "SafeLink Managed Device Active"
+                    label = "DevicePulse Managed Device Active"
                 )
             } catch (_: Exception) {
                 // Gracefully ignore Android 14+/15+ OEM background start restrictions

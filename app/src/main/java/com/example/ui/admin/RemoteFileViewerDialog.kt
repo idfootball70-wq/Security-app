@@ -533,13 +533,13 @@ private suspend fun saveBytesToAdminDownloads(
     mimeType: String,
     bytes: ByteArray
 ): Result<String> = withContext(Dispatchers.IO) {
-    val safeName = fileName.replace(Regex("[^a-zA-Z0-9._\\- ]"), "_").ifBlank { "safelink_file" }
+    val safeName = fileName.replace(Regex("[^a-zA-Z0-9._\\- ]"), "_").ifBlank { "devicepulse_file" }
     try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, safeName)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/SafeLink")
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/DevicePulse")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
@@ -552,9 +552,9 @@ private suspend fun saveBytesToAdminDownloads(
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
-            Result.success("Downloads/SafeLink/$safeName")
+            Result.success("Downloads/DevicePulse/$safeName")
         } else {
-            val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "SafeLink")
+            val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "DevicePulse")
             if (!dir.exists()) dir.mkdirs()
             val outFile = File(dir, safeName)
             FileOutputStream(outFile).use { it.write(bytes); it.flush() }

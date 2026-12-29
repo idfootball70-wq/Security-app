@@ -1,6 +1,9 @@
 package com.example.data.local
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Build
+import android.provider.Settings
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -9,9 +12,9 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import java.util.UUID
+import java.security.MessageDigest
 
-private val Context.guardLinkDataStore by preferencesDataStore(name = "guardlink_prefs")
+private val Context.guardLinkDataStore by preferencesDataStore(name = "devicepulse_prefs")
 
 data class PersistentPairingState(
     val pairedOwnerUid: String = "",
@@ -76,12 +79,39 @@ class AppPreferences(private val context: Context) {
         decodeFolders(prefs[keySharedFolderEntries], prefs[keySharedFolderUri], prefs[keySharedFolderName])
     }
 
+    @SuppressLint("HardwareIds")
     suspend fun getOrCreateDeviceId(): String {
+        val stableId = computeStableDeviceId()
         val current = context.guardLinkDataStore.data.first()[keyDeviceId]
-        if (!current.isNullOrBlank()) return current
-        val generated = "dev_" + UUID.randomUUID().toString().replace("-", "").take(12)
-        context.guardLinkDataStore.edit { it[keyDeviceId] = generated }
-        return generated
+        if (current != stableId) {
+            context.guardLinkDataStore.edit { it[keyDeviceId] = stableId }
+        }
+        return stableId
+    }
+
+    @SuppressLint("HardwareIds")
+    private fun computeStableDeviceId(): String {
+        val androidId = try {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && it != "9774d56d682e549c" }
+                .orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        val rawFingerprint = listOf(
+            Build.MANUFACTURER.trim().lowercase(),
+            Build.BRAND.trim().lowercase(),
+            Build.MODEL.trim().lowercase(),
+            Build.DEVICE.trim().lowercase(),
+            Build.HARDWARE.trim().lowercase(),
+            androidId.lowercase()
+        ).joinToString("|").ifBlank { "android_device" }
+
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(rawFingerprint.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }.take(12)
+        return "dev_$hex"
     }
 
     suspend fun setOperatingMode(mode: String) {

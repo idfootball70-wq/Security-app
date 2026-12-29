@@ -65,7 +65,7 @@ fun AdminPinLockDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Enter your SafeLink Admin PIN to unlock remote device controls.",
+                    text = "Enter your DevicePulse Admin PIN to unlock remote device controls.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -178,7 +178,7 @@ fun IncomingCommandConsentDialog(
                     )
                 }
                 Text(
-                    text = "SafeLink logs every action transparently. You can reset auto-allow approvals anytime from the Managed Device screen.",
+                    text = "DevicePulse logs every action transparently. You can reset auto-allow approvals anytime from the Managed Device screen.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -217,7 +217,7 @@ fun CreatePairingDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Generate a 6-character pairing code. Enter it on your other Android mobile running SafeLink in Managed Device mode.",
+                    text = "Generate a 6-character pairing code. Enter it on your other Android mobile running DevicePulse in Managed Device mode.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

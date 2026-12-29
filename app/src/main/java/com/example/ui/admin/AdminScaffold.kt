@@ -162,7 +162,7 @@ fun AdminScaffold(
                             )
                         }
                     },
-                    title = { Text("SafeLink Admin", style = MaterialTheme.typography.titleLarge) },
+                    title = { Text("DevicePulse Admin", style = MaterialTheme.typography.titleLarge) },
                     actions = {
                         StatusBadge(
                             label = "E2EE",

@@ -186,7 +186,7 @@ fun ManagedDeviceScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted && monitoringNotificationsEnabled) {
-            GuardLinkForegroundService.startMonitor(context, "SafeLink Managed Device Active")
+            GuardLinkForegroundService.startMonitor(context, "DevicePulse Managed Device Active")
         }
     }
 
@@ -354,7 +354,7 @@ fun ManagedDeviceScreen(
                                     )
                                     Text(
                                         text = if (isHardOffline) {
-                                            "No Internet. SafeLink will auto-reconnect when Mobile Data or Wi-Fi returns."
+                                            "No Internet. DevicePulse will auto-reconnect when Mobile Data or Wi-Fi returns."
                                         } else {
                                             liveNetworkStatus.detail
                                         },
@@ -470,7 +470,7 @@ fun ManagedDeviceScreen(
                                         ) {
                                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                         } else {
-                                            GuardLinkForegroundService.startMonitor(context, "SafeLink Managed Device Active")
+                                            GuardLinkForegroundService.startMonitor(context, "DevicePulse Managed Device Active")
                                         }
                                     } else {
                                         GuardLinkForegroundService.stopIfIdleMonitor(context)
@@ -533,7 +533,7 @@ fun ManagedDeviceScreen(
                             )
                         }
                         Text(
-                            text = "SafeLink stays active in the background with a visible status bar notification so sync and approved commands keep working when you leave the app.",
+                            text = "DevicePulse stays active in the background with a visible status bar notification so sync and approved commands keep working when you leave the app.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -556,7 +556,7 @@ fun ManagedDeviceScreen(
                                         ) {
                                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                         } else {
-                                            GuardLinkForegroundService.startMonitor(context, "SafeLink Managed Device Active")
+                                            GuardLinkForegroundService.startMonitor(context, "DevicePulse Managed Device Active")
                                         }
                                     }
                                 },
@@ -796,7 +796,7 @@ fun ManagedDeviceScreen(
                         ConsentToggleRow(
                             icon = if (monitoringNotificationsEnabled) Icons.Rounded.Notifications else Icons.Rounded.NotificationsOff,
                             title = "Monitoring Notifications",
-                            subtitle = "Show or hide routine SafeLink status notification. Active camera and screen-share notices stay required by Android.",
+                            subtitle = "Show or hide routine DevicePulse status notification. Active camera and screen-share notices stay required by Android.",
                             checked = monitoringNotificationsEnabled,
                             onCheckedChange = { enable ->
                                 onToggleMonitoringNotifications(enable)
@@ -811,7 +811,7 @@ fun ManagedDeviceScreen(
                         ConsentToggleRow(
                             icon = Icons.Rounded.ScreenShare,
                             title = "Allow Screen Share Requests",
-                            subtitle = "Save SafeLink permission once so Admin requests skip the app dialog. Android still shows its own capture confirmation when starting a new session.",
+                            subtitle = "Save DevicePulse permission once so Admin requests skip the app dialog. Android still shows its own capture confirmation when starting a new session.",
                             checked = CommandType.SCREEN_SHARE_REQUEST.name in trustedCommandTypes,
                             onCheckedChange = onToggleScreenShareAutoAllow,
                             switchModifier = Modifier.testTag("screen_share_auto_allow_switch")

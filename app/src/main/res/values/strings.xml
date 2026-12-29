@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">SafeLink</string>
+    <string name="app_name">DevicePulse</string>
     <string name="app_tagline">Secure Remote Mobile Device Management</string>
     <string name="sign_in_google">Sign in with Google</string>
     <string name="auth_security_note">Protected with Google Sign-In, per-owner cloud isolation, AES-256-GCM encryption, and explicit device consent.</string>
@@ -8,11 +8,11 @@
     <string name="mode_admin_subtitle">Monitor telemetry, approve pairings, dispatch consent-gated commands, and inspect audit logs.</string>
     <string name="mode_managed_title">Managed Device</string>
     <string name="mode_managed_subtitle">Pair securely with your Admin device. No hidden camera, secret recording, or silent data collection.</string>
-    <string name="accessibility_service_description">SafeLink optional remote-assist accessibility service. Only active when explicitly enabled by the device owner for consented remote support.</string>
-    <string name="device_admin_description">SafeLink optional screen-lock policy receiver. Used only when explicitly approved by the device owner.</string>
-    <string name="fgs_channel_name">SafeLink Active Session</string>
-    <string name="fgs_channel_desc">Visible indicator whenever SafeLink monitoring, camera preview, or screen sharing is active.</string>
-    <string name="alerts_channel_name">SafeLink Remote Alerts</string>
+    <string name="accessibility_service_description">DevicePulse optional remote-assist accessibility service. Only active when explicitly enabled by the device owner for consented remote support.</string>
+    <string name="device_admin_description">DevicePulse optional screen-lock policy receiver. Used only when explicitly approved by the device owner.</string>
+    <string name="fgs_channel_name">DevicePulse Active Session</string>
+    <string name="fgs_channel_desc">Visible indicator whenever DevicePulse monitoring, camera preview, or screen sharing is active.</string>
+    <string name="alerts_channel_name">DevicePulse Remote Alerts</string>
     <string name="alerts_channel_desc">Notifications and alerts sent from your authorized Admin Panel.</string>
     <string name="action_stop_session">Stop &amp; Disconnect</string>
     <string name="nav_overview">Devices</string>

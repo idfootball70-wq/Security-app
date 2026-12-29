@@ -102,7 +102,7 @@ object RemoteActionExecutor {
     fun writeClipboard(context: Context, text: String) {
         try {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-            cm.setPrimaryClip(ClipData.newPlainText("SafeLink", text))
+            cm.setPrimaryClip(ClipData.newPlainText("DevicePulse", text))
         } catch (_: Exception) {
         }
     }
@@ -153,7 +153,7 @@ object RemoteActionExecutor {
             putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin)
             putExtra(
                 DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                "Allows your authorized SafeLink Admin Panel to lock this screen when you request it."
+                "Allows your authorized DevicePulse Admin Panel to lock this screen when you request it."
             )
         }
     }

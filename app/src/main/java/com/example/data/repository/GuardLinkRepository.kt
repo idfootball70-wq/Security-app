@@ -15,6 +15,8 @@ import com.example.data.model.RemoteCommand
 import com.example.data.model.RemoteSession
 import com.example.data.model.SharedFile
 import com.example.data.model.UserProfile
+import com.example.data.model.displayName
+import com.example.data.model.sanitizeDeviceName
 import com.example.device.DeviceTelemetrySnapshot
 import com.example.security.CryptoManager
 import com.google.firebase.Firebase
@@ -64,6 +66,26 @@ class GuardLinkRepository(
         )
     }
 
+    private fun deviceSessionKey(device: ManagedDevice): String {
+        val normalizedName = device.displayName().trim().lowercase()
+        val normalizedModel = device.model.trim().lowercase()
+        return when {
+            normalizedName.isNotBlank() && normalizedName != "android device" -> normalizedName
+            normalizedModel.isNotBlank() -> normalizedModel
+            else -> device.id
+        }
+    }
+
+    private fun deviceSessionKey(deviceName: String, model: String, fallbackId: String): String {
+        val normalizedName = sanitizeDeviceName(deviceName, model).trim().lowercase()
+        val normalizedModel = model.trim().lowercase()
+        return when {
+            normalizedName.isNotBlank() && normalizedName != "android device" -> normalizedName
+            normalizedModel.isNotBlank() -> normalizedModel
+            else -> fallbackId
+        }
+    }
+
     fun observeDevices(userId: String): Flow<List<ManagedDevice>> = flow {
         val uid = requireUserId()
         val path = "users/$uid/devices"
@@ -71,7 +93,17 @@ class GuardLinkRepository(
             userDoc(uid).collection("devices")
                 .snapshots()
                 .map { snap ->
-                    snap.toObjects(ManagedDevice::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    val all = snap.toObjects(ManagedDevice::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    // Always merge repeated connections of the same device name into one single session entry.
+                    all.groupBy { deviceSessionKey(it) }
+                        .values
+                        .map { group ->
+                            group.sortedWith(
+                                compareByDescending<ManagedDevice> { it.lastActiveAt?.seconds ?: 0L }
+                                    .thenByDescending { it.status == DeviceStatus.ONLINE.name }
+                                    .thenByDescending { it.paired }
+                            ).first()
+                        }
                         .sortedByDescending { it.lastActiveAt?.seconds ?: 0L }
                 }
                 .catch { error -> logFlowError(error, OperationType.LIST, path, uid); throw error }
@@ -261,9 +293,36 @@ class GuardLinkRepository(
         var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/devices/$deviceId"
         return try {
             val uid = requireUserId()
-            val ref = userDoc(uid).collection("devices").document(deviceId)
+            val devicesCol = userDoc(uid).collection("devices")
+            val ref = devicesCol.document(deviceId)
             path = ref.path
             val snap = ref.get().await()
+
+            // Merge & clean up any stale duplicate docs for the exact same device name (e.g. from older installs)
+            val targetKey = deviceSessionKey(telemetry.deviceName, telemetry.model, deviceId)
+            var inheritedLocationConsent = false
+            var inheritedCameraConsent = false
+            var inheritedScreenConsent = false
+            var inheritedClipboardConsent = false
+            val duplicateDocs = try {
+                devicesCol.get().await().documents.filter { doc ->
+                    doc.id != deviceId &&
+                        deviceSessionKey(
+                            doc.getString("deviceName").orEmpty(),
+                            doc.getString("model").orEmpty(),
+                            doc.id
+                        ) == targetKey
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+            duplicateDocs.forEach { dup ->
+                if (dup.getBoolean("locationConsent") == true) inheritedLocationConsent = true
+                if (dup.getBoolean("cameraConsent") == true) inheritedCameraConsent = true
+                if (dup.getBoolean("screenConsent") == true) inheritedScreenConsent = true
+                if (dup.getBoolean("clipboardConsent") == true) inheritedClipboardConsent = true
+            }
+
             val baseMap = mutableMapOf<String, Any>(
                 "userId" to uid,
                 "deviceName" to telemetry.deviceName,
@@ -283,7 +342,7 @@ class GuardLinkRepository(
                 "networkType" to telemetry.networkType.name,
                 "networkDetail" to telemetry.networkDetail,
                 "healthScore" to telemetry.healthScore,
-                "appVersion" to "1.0",
+                "appVersion" to "2.0",
                 "keyFingerprint" to telemetry.keyFingerprint,
                 "installedAppsCount" to telemetry.installedAppsCount,
                 "installedAppsSummary" to telemetry.installedAppsSummary,
@@ -295,17 +354,21 @@ class GuardLinkRepository(
                 baseMap["longitude"] = telemetry.longitude
             }
             if (locationConsent != null) baseMap["locationConsent"] = locationConsent
+            else if (inheritedLocationConsent) baseMap["locationConsent"] = true
             if (cameraConsent != null) baseMap["cameraConsent"] = cameraConsent
+            else if (inheritedCameraConsent) baseMap["cameraConsent"] = true
             if (screenConsent != null) baseMap["screenConsent"] = screenConsent
+            else if (inheritedScreenConsent) baseMap["screenConsent"] = true
             if (clipboardConsent != null) baseMap["clipboardConsent"] = clipboardConsent
+            else if (inheritedClipboardConsent) baseMap["clipboardConsent"] = true
             if (cameraActive != null) baseMap["cameraActive"] = cameraActive
             if (screenSharingActive != null) baseMap["screenSharingActive"] = screenSharingActive
 
             if (!snap.exists()) {
-                baseMap.putIfAbsent("locationConsent", false)
-                baseMap.putIfAbsent("cameraConsent", false)
-                baseMap.putIfAbsent("screenConsent", false)
-                baseMap.putIfAbsent("clipboardConsent", false)
+                baseMap.putIfAbsent("locationConsent", inheritedLocationConsent)
+                baseMap.putIfAbsent("cameraConsent", inheritedCameraConsent)
+                baseMap.putIfAbsent("screenConsent", inheritedScreenConsent)
+                baseMap.putIfAbsent("clipboardConsent", inheritedClipboardConsent)
                 baseMap.putIfAbsent("cameraActive", false)
                 baseMap.putIfAbsent("screenSharingActive", false)
                 baseMap["createdAt"] = FieldValue.serverTimestamp()
@@ -313,14 +376,26 @@ class GuardLinkRepository(
                 appendAuditLog(
                     deviceId = deviceId,
                     deviceName = telemetry.deviceName,
-                    action = "DEVICE_REGISTERED",
+                    action = if (duplicateDocs.isNotEmpty()) "DEVICE_SESSION_MERGED" else "DEVICE_REGISTERED",
                     actor = auth.currentUser?.displayName ?: "Owner",
                     severity = "INFO",
-                    details = "Enrolled real hardware telemetry (Android ${telemetry.androidVersion})"
+                    details = if (duplicateDocs.isNotEmpty()) {
+                        "Merged ${duplicateDocs.size} previous session(s) into ${telemetry.deviceName}"
+                    } else {
+                        "Enrolled real hardware telemetry (Android ${telemetry.androidVersion})"
+                    }
                 )
             } else {
                 baseMap.remove("userId")
                 ref.update(baseMap).await()
+            }
+
+            // Delete merged stale duplicate docs so Device Manager always displays one session per device
+            duplicateDocs.forEach { dup ->
+                try {
+                    dup.reference.delete().await()
+                } catch (_: Exception) {
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -876,7 +951,7 @@ class GuardLinkRepository(
                         "kind" to "CAMERA",
                         "cameraFacing" to cameraFacing,
                         "state" to "ACTIVE",
-                        "sdpOffer" to "safelink-live-v1:kind=CAMERA:facing=$cameraFacing",
+                        "sdpOffer" to "devicepulse-live-v1:kind=CAMERA:facing=$cameraFacing",
                         "encryptionTag" to "AES-256-GCM",
                         "liveFrame" to "",
                         "liveFrameSeq" to 0L,
@@ -977,7 +1052,7 @@ class GuardLinkRepository(
                         "kind" to "SCREEN",
                         "cameraFacing" to "NONE",
                         "state" to "ACTIVE",
-                        "sdpOffer" to "safelink-live-v1:kind=SCREEN",
+                        "sdpOffer" to "devicepulse-live-v1:kind=SCREEN",
                         "encryptionTag" to "AES-256-GCM",
                         "liveFrame" to "",
                         "liveFrameSeq" to 0L,

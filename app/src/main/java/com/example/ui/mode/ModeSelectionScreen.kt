@@ -100,7 +100,7 @@ fun ModeSelectionScreen(
             }
 
             Text(
-                text = "Select how this Android phone operates under your SafeLink account. You can switch anytime.",
+                text = "Select how this Android phone operates under your DevicePulse account. You can switch anytime.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

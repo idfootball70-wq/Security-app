@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "SafeLink"
+rootProject.name = "DevicePulse"
 
 include(":app")

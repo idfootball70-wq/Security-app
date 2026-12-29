@@ -185,7 +185,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                     val keepMonitor = prefs.monitoringNotificationsEnabledFlow.first() &&
                         prefs.operatingModeFlow.first() == DeviceRole.MANAGED.name
                     if (keepMonitor && !userManuallyStopped) {
-                        val label = "SafeLink Managed Device Active"
+                        val label = "DevicePulse Managed Device Active"
                         _sessionState.value = ActiveSessionState(running = true, label = label)
                         startWithType(label, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE, MONITOR_CHANNEL_ID)
                         ensureBackgroundCommandListener()
@@ -208,7 +208,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                 activeCameraFacing = if (facing == "FRONT") "FRONT" else "BACK"
 
                 // Always keep mandatory foreground notification visible while camera is active
-                startWithType("SafeLink Camera Live ($activeCameraFacing)", ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
+                startWithType("DevicePulse Camera Live ($activeCameraFacing)", ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
 
                 _sessionState.value = ActiveSessionState(
                     running = true,
@@ -235,7 +235,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                 if (deviceId.isNotBlank()) activeDeviceId = deviceId
 
                 // Android 14+ strictly requires startForeground(MEDIA_PROJECTION) BEFORE getMediaProjection
-                startWithType("SafeLink Screen Sharing Active", ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                startWithType("DevicePulse Screen Sharing Active", ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
 
                 val resultCode = intent.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Activity.RESULT_CANCELED)
                 val dataIntent: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -273,7 +273,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                     val keepMonitor = prefs.monitoringNotificationsEnabledFlow.first() &&
                         prefs.operatingModeFlow.first() == DeviceRole.MANAGED.name
                     if (keepMonitor && !userManuallyStopped) {
-                        val label = "SafeLink Managed Device Active"
+                        val label = "DevicePulse Managed Device Active"
                         _sessionState.value = ActiveSessionState(running = true, label = label)
                         startWithType(label, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE, MONITOR_CHANNEL_ID)
                         ensureBackgroundCommandListener()
@@ -288,7 +288,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
             }
             else -> {
                 userManuallyStopped = false
-                val label = intent?.getStringExtra(EXTRA_LABEL) ?: "SafeLink Managed Device Active"
+                val label = intent?.getStringExtra(EXTRA_LABEL) ?: "DevicePulse Managed Device Active"
                 _sessionState.value = _sessionState.value.copy(
                     running = true,
                     label = if (_sessionState.value.cameraActive) _sessionState.value.label else label
@@ -405,7 +405,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
 
     /**
      * Keeps the app responsive to Admin Panel commands even after the user minimizes
-     * or swipes SafeLink away from the Recents screen (as long as the visible foreground
+     * or swipes DevicePulse away from the Recents screen (as long as the visible foreground
      * service notification remains active).
      */
     private fun ensureBackgroundCommandListener(forceRestart: Boolean = false) {
@@ -437,7 +437,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                                 RemoteActionExecutor.showRemoteNotification(
                                     applicationContext,
                                     "Screen Share Requested",
-                                    "Tap to open SafeLink and approve Android screen capture."
+                                    "Tap to open DevicePulse and approve Android screen capture."
                                 )
                             }
                         }
@@ -483,7 +483,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
             CommandType.NOTIFICATION -> {
                 RemoteActionExecutor.showRemoteNotification(
                     applicationContext,
-                    "SafeLink Admin Alert",
+                    "DevicePulse Admin Alert",
                     payload.ifBlank { "Ping from Admin Panel" }
                 )
                 "Notification displayed"
@@ -546,7 +546,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                     activeOwnerUid = ownerUid
                     activeDeviceId = deviceId
                     activeCameraFacing = facing
-                    startWithType("SafeLink Camera Live ($facing)", ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
+                    startWithType("DevicePulse Camera Live ($facing)", ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
                     _sessionState.value = ActiveSessionState(
                         running = true,
                         label = "Camera Live ($facing)",
@@ -576,7 +576,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                 )
                 val keepMonitor = prefs.monitoringNotificationsEnabledFlow.first()
                 if (keepMonitor) {
-                    val label = "SafeLink Managed Device Active"
+                    val label = "DevicePulse Managed Device Active"
                     _sessionState.value = ActiveSessionState(running = true, label = label)
                     startWithType(label, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE, MONITOR_CHANNEL_ID)
                 } else {
@@ -593,9 +593,9 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                     RemoteActionExecutor.showRemoteNotification(
                         applicationContext,
                         "Screen Share Requested",
-                        "Open SafeLink to start Android screen capture."
+                        "Open DevicePulse to start Android screen capture."
                     )
-                    "Open SafeLink to accept Android screen capture prompt"
+                    "Open DevicePulse to accept Android screen capture prompt"
                 }
             }
             CommandType.SCREEN_SHARE_STOP -> {
@@ -608,7 +608,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                 )
                 val keepMonitor = prefs.monitoringNotificationsEnabledFlow.first()
                 if (keepMonitor) {
-                    val label = "SafeLink Managed Device Active"
+                    val label = "DevicePulse Managed Device Active"
                     _sessionState.value = ActiveSessionState(running = true, label = label)
                     startWithType(label, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE, MONITOR_CHANNEL_ID)
                 } else {
@@ -636,7 +636,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                 stopSelf()
                 "Disconnected by owner"
             }
-            else -> "Open SafeLink to complete ${type.label}"
+            else -> "Open DevicePulse to complete ${type.label}"
         }
 
         try {
@@ -658,7 +658,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                         putExtra(EXTRA_CAMERA_FACING, activeCameraFacing)
                     } else {
                         action = ACTION_START_MONITOR
-                        putExtra(EXTRA_LABEL, "SafeLink Managed Device Active")
+                        putExtra(EXTRA_LABEL, "DevicePulse Managed Device Active")
                     }
                 }
                 val piFlags = PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
@@ -819,7 +819,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
             val projection = mpm.getMediaProjection(resultCode, dataIntent) ?: return
             mediaProjection = projection
 
-            val thread = HandlerThread("SafeLinkScreenCapture").apply { start() }
+            val thread = HandlerThread("DevicePulseScreenCapture").apply { start() }
             screenThread = thread
             val handler = Handler(thread.looper)
             screenHandler = handler
@@ -843,7 +843,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                         val keepMonitor = prefs.monitoringNotificationsEnabledFlow.first() &&
                             prefs.operatingModeFlow.first() == DeviceRole.MANAGED.name
                         if (keepMonitor && !userManuallyStopped) {
-                            val label = "SafeLink Managed Device Active"
+                            val label = "DevicePulse Managed Device Active"
                             _sessionState.value = ActiveSessionState(running = true, label = label)
                             startWithType(label, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE, MONITOR_CHANNEL_ID)
                         } else {
@@ -885,7 +885,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
             }, handler)
 
             virtualDisplay = projection.createVirtualDisplay(
-                "SafeLinkScreenShare",
+                "DevicePulseScreenShare",
                 capW,
                 capH,
                 densityDpi,
@@ -1086,7 +1086,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
         return NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(statusText)
-            .setContentText("SafeLink is active. Tap Stop anytime to end.")
+            .setContentText("DevicePulse is active. Tap Stop anytime to end.")
             .setOngoing(true)
             .setPriority(priority)
             .setContentIntent(openPending)
@@ -1107,7 +1107,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
             }
             val monitorChannel = NotificationChannel(
                 MONITOR_CHANNEL_ID,
-                "SafeLink Monitoring Status",
+                "DevicePulse Monitoring Status",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Optional background monitoring status notification"
@@ -1135,7 +1135,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
 
     companion object {
         const val CHANNEL_ID = "guardlink_active_session"
-        const val MONITOR_CHANNEL_ID = "safelink_monitoring"
+        const val MONITOR_CHANNEL_ID = "devicepulse_monitoring"
         const val NOTIFICATION_ID = 4096
         const val ACTION_START_MONITOR = "com.example.guardlink.START_MONITOR"
         const val ACTION_START_CAMERA = "com.example.guardlink.START_CAMERA"
@@ -1184,7 +1184,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
         private val _notificationStopEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
         val notificationStopEvents = _notificationStopEvents.asSharedFlow()
 
-        fun startMonitor(context: Context, label: String = "SafeLink Managed Device Active") {
+        fun startMonitor(context: Context, label: String = "DevicePulse Managed Device Active") {
             val intent = Intent(context, GuardLinkForegroundService::class.java).apply {
                 action = ACTION_START_MONITOR
                 putExtra(EXTRA_LABEL, label)

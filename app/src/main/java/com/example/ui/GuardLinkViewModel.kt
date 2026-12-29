@@ -180,7 +180,7 @@ class GuardLinkViewModel(
                     val role = DeviceRole.fromRaw(stored)
                     _selectedMode.value = role
                     if (role == DeviceRole.MANAGED && prefs.monitoringNotificationsEnabledFlow.first()) {
-                        GuardLinkForegroundService.startMonitor(appContext, "SafeLink Managed Device Active")
+                        GuardLinkForegroundService.startMonitor(appContext, "DevicePulse Managed Device Active")
                     }
                     val latestPairing = prefs.persistentPairingFlow.first()
                     if (latestPairing.autoReconnectEnabled && networkMonitor.currentStatus().connected) {
@@ -304,7 +304,7 @@ class GuardLinkViewModel(
             prefs.setOperatingMode(role.name)
             prefs.markPermanentlyPaired(currentUserId, ownerEmail)
             if (role == DeviceRole.MANAGED && prefs.monitoringNotificationsEnabledFlow.first()) {
-                GuardLinkForegroundService.startMonitor(appContext, "SafeLink Managed Device Active")
+                GuardLinkForegroundService.startMonitor(appContext, "DevicePulse Managed Device Active")
             } else if (role == DeviceRole.ADMIN) {
                 GuardLinkForegroundService.stopIfIdleMonitor(appContext)
             }
@@ -333,7 +333,7 @@ class GuardLinkViewModel(
             if (enabled) {
                 val active = GuardLinkForegroundService.sessionState.value
                 if (!active.cameraActive && !active.screenSharingActive) {
-                    GuardLinkForegroundService.startMonitor(appContext, "SafeLink Managed Device Active")
+                    GuardLinkForegroundService.startMonitor(appContext, "DevicePulse Managed Device Active")
                 }
                 _events.tryEmit("Monitoring notifications turned ON")
             } else {
@@ -540,7 +540,7 @@ class GuardLinkViewModel(
                     if (ok) "Alert sound triggered" else "Could not play sound"
                 }
                 CommandType.NOTIFICATION -> {
-                    RemoteActionExecutor.showRemoteNotification(context, "SafeLink Admin Alert", payload.ifBlank { "Ping from Admin Panel" })
+                    RemoteActionExecutor.showRemoteNotification(context, "DevicePulse Admin Alert", payload.ifBlank { "Ping from Admin Panel" })
                     "Notification displayed"
                 }
                 CommandType.TEXT_TRANSFER -> {

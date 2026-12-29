@@ -142,7 +142,7 @@ fun AdminActionsScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "You selected this Admin device. To trigger alerts, camera, or screen actions remotely, install SafeLink on a second phone, sign in with the same Gmail, and choose Managed Device Mode.",
+                            text = "You selected this Admin device. To trigger alerts, camera, or screen actions remotely, install DevicePulse on a second phone, sign in with the same Gmail, and choose Managed Device Mode.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -212,7 +212,7 @@ fun AdminActionsScreen(
                                     onDispatchCommand(
                                         targetDevice,
                                         CommandType.NOTIFICATION,
-                                        messageText.ifBlank { "Check your SafeLink Admin alert" },
+                                        messageText.ifBlank { "Check your DevicePulse Admin alert" },
                                         encryptPayload
                                     )
                                     messageText = ""

@@ -147,7 +147,7 @@ fun AuthScreen(
             ) {
                 AsyncImage(
                     model = R.drawable.img_auth_hero,
-                    contentDescription = "SafeLink secure network illustration",
+                    contentDescription = "DevicePulse secure network illustration",
                     placeholder = previewPainter,
                     error = previewPainter,
                     contentScale = ContentScale.Crop,

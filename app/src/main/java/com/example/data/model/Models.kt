@@ -140,7 +140,7 @@ data class ManagedDevice(
     val cameraActive: Boolean = false,
     val screenSharingActive: Boolean = false,
     val healthScore: Long = 100L,
-    val appVersion: String = "1.0",
+    val appVersion: String = "2.0",
     val keyFingerprint: String = "",
     val installedAppsCount: Long = 0L,
     val installedAppsSummary: List<String> = emptyList(),
