@@ -1,0 +1,189 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Account-level GuardLink RMDM configuration and 2FA metadata strictly owned by the authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID matching document path." },
+        "displayName": { "type": "string", "description": "Display name from Google Sign-In." },
+        "email": { "type": "string", "description": "Verified account email address." },
+        "preferredMode": { "type": "string", "enum": ["ADMIN", "MANAGED"], "description": "Last selected device operating role." },
+        "twoFactorEnabled": { "type": "boolean", "description": "Whether Admin 2FA PIN lock is active." },
+        "twoFactorPinHash": { "type": "string", "description": "Salted SHA-256 hash of Admin 2FA PIN (never plaintext)." },
+        "twoFactorSalt": { "type": "string", "description": "Random salt used for 2FA PIN hashing." },
+        "pairingSecretFingerprint": { "type": "string", "description": "SHA-256 fingerprint of shared E2EE key material." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "preferredMode", "twoFactorEnabled", "createdAt", "updatedAt"]
+    },
+    "ManagedDevice": {
+      "title": "ManagedDevice",
+      "description": "Real telemetry and consent state for an owned Android device enrolled under the owner's GuardLink account.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "model": { "type": "string" },
+        "manufacturer": { "type": "string" },
+        "androidVersion": { "type": "string" },
+        "sdkInt": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ONLINE", "OFFLINE", "PENDING", "DISCONNECTED"] },
+        "paired": { "type": "boolean" },
+        "batteryPercent": { "type": "integer" },
+        "charging": { "type": "boolean" },
+        "batteryTempC": { "type": "number" },
+        "storageAvailableMb": { "type": "integer" },
+        "storageTotalMb": { "type": "integer" },
+        "ramAvailableMb": { "type": "integer" },
+        "ramTotalMb": { "type": "integer" },
+        "networkType": { "type": "string", "enum": ["WIFI", "CELLULAR", "ETHERNET", "OFFLINE", "UNKNOWN"] },
+        "networkDetail": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "locationConsent": { "type": "boolean" },
+        "cameraConsent": { "type": "boolean" },
+        "screenConsent": { "type": "boolean" },
+        "clipboardConsent": { "type": "boolean" },
+        "cameraActive": { "type": "boolean" },
+        "screenSharingActive": { "type": "boolean" },
+        "healthScore": { "type": "integer" },
+        "appVersion": { "type": "string" },
+        "keyFingerprint": { "type": "string" },
+        "installedAppsCount": { "type": "integer" },
+        "installedAppsSummary": { "type": "array" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceName", "model", "androidVersion", "status", "paired", "batteryPercent", "charging", "storageAvailableMb", "storageTotalMb", "ramAvailableMb", "ramTotalMb", "networkType", "healthScore", "lastActiveAt", "createdAt", "updatedAt"]
+    },
+    "PairingRequest": {
+      "title": "PairingRequest",
+      "description": "Explicit pairing code and approval record connecting a Managed Device to the owner's Admin Panel.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "code": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "deviceModel": { "type": "string" },
+        "targetDeviceId": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "REVOKED"] },
+        "requestedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "code", "deviceName", "status", "createdAt", "updatedAt"]
+    },
+    "RemoteCommand": {
+      "title": "RemoteCommand",
+      "description": "Consent-gated remote action command dispatched between Admin Panel and Managed Device.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "targetDeviceId": { "type": "string" },
+        "targetDeviceName": { "type": "string" },
+        "type": { "type": "string", "enum": ["ALERT_SOUND", "NOTIFICATION", "CLIPBOARD_SHARE", "TEXT_TRANSFER", "OPEN_SETTINGS", "CAMERA_REQUEST", "CAMERA_STOP", "SCREEN_SHARE_REQUEST", "SCREEN_SHARE_STOP", "FILE_LIST_REQUEST", "FILE_TRANSFER", "REFRESH_TELEMETRY", "LOCK_GUIDE", "DISCONNECT"] },
+        "payload": { "type": "string" },
+        "encrypted": { "type": "boolean" },
+        "iv": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "AWAITING_CONSENT", "EXECUTED", "DECLINED", "FAILED"] },
+        "requestedBy": { "type": "string" },
+        "responseMessage": { "type": "string" },
+        "requiresConsent": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "targetDeviceId", "type", "payload", "encrypted", "status", "requiresConsent", "createdAt", "updatedAt"]
+    },
+    "SharedFile": {
+      "title": "SharedFile",
+      "description": "Authorized file metadata shared through Storage Access Framework or Android Photo Picker.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "name": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "category": { "type": "string", "enum": ["IMAGE", "VIDEO", "AUDIO", "DOCUMENT", "OTHER"] },
+        "sizeBytes": { "type": "integer" },
+        "folderPath": { "type": "string" },
+        "sha256": { "type": "string" },
+        "status": { "type": "string", "enum": ["INDEXED", "TRANSFERRING", "SHARED", "RENAMED", "MOVED", "DELETED"] },
+        "localUri": { "type": "string" },
+        "encrypted": { "type": "boolean" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceId", "name", "mimeType", "category", "sizeBytes", "folderPath", "status", "encrypted", "createdAt", "updatedAt"]
+    },
+    "RemoteSession": {
+      "title": "RemoteSession",
+      "description": "Consent-gated signaling session record for live camera preview or screen sharing.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "kind": { "type": "string", "enum": ["CAMERA", "SCREEN"] },
+        "cameraFacing": { "type": "string", "enum": ["BACK", "FRONT", "NONE"] },
+        "state": { "type": "string", "enum": ["REQUESTED", "CONSENT_GRANTED", "ACTIVE", "STOPPED", "DECLINED"] },
+        "sdpOffer": { "type": "string" },
+        "sdpAnswer": { "type": "string" },
+        "encryptionTag": { "type": "string" },
+        "recording": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceId", "kind", "cameraFacing", "state", "recording", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable append-only security and remote action audit trail.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "action": { "type": "string" },
+        "actor": { "type": "string" },
+        "severity": { "type": "string", "enum": ["INFO", "WARNING", "CRITICAL"] },
+        "details": { "type": "string" },
+        "encrypted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceId", "action", "actor", "severity", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner account profile and 2FA settings."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/ManagedDevice" },
+      "description": "Registered owned Android devices with live hardware telemetry and consent flags."
+    },
+    "/users/{userId}/pairings/{pairingId}": {
+      "schema": { "$ref": "#/entities/PairingRequest" },
+      "description": "Device pairing codes and approval queue."
+    },
+    "/users/{userId}/commands/{commandId}": {
+      "schema": { "$ref": "#/entities/RemoteCommand" },
+      "description": "Real-time remote commands with consent and execution tracking."
+    },
+    "/users/{userId}/files/{fileId}": {
+      "schema": { "$ref": "#/entities/SharedFile" },
+      "description": "Authorized file records shared via SAF / Photo Picker."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/RemoteSession" },
+      "description": "WebRTC signaling records for consent-based camera and screen sharing."
+    },
+    "/users/{userId}/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only immutable audit log for all remote actions."
+    }
+  }
+}

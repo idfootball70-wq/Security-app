@@ -1,0 +1,560 @@
+package com.example.ui.managed
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ScreenShare
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.PersistentPairingState
+import com.example.data.model.ManagedDevice
+import com.example.data.model.NetworkKind
+import com.example.data.model.UiState
+import com.example.data.model.displayName
+import com.example.data.model.formatFriendlyDeviceName
+import com.example.device.LiveNetworkStatus
+import com.example.service.GuardLinkForegroundService
+import com.example.ui.components.HealthRingGauge
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusBadge
+import com.example.ui.components.formatMb
+
+@Composable
+fun ManagedDeviceScreen(
+    ownerEmail: String,
+    pairingState: PersistentPairingState,
+    liveNetworkStatus: LiveNetworkStatus,
+    localDeviceId: String,
+    devicesState: UiState<List<ManagedDevice>>,
+    snackbarHostState: SnackbarHostState,
+    isAlertSoundPlaying: Boolean,
+    isSyncing: Boolean,
+    onSyncTelemetry: (includeLocation: Boolean) -> Unit,
+    onToggleAutoReconnect: (Boolean) -> Unit,
+    onVerifyPairingCode: (String) -> Unit,
+    onUpdateConsent: (field: String, enabled: Boolean) -> Unit,
+    onStartCameraSession: (facing: String) -> Unit,
+    onStopCameraSession: () -> Unit,
+    onStartScreenShareSession: () -> Unit,
+    onStopScreenShareSession: () -> Unit,
+    onPhotoCaptured: (name: String, sizeBytes: Long, path: String) -> Unit,
+    onStopAlertSound: () -> Unit,
+    onDisconnect: (ManagedDevice) -> Unit,
+    onSwitchMode: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    val context = LocalContext.current
+    val sessionState by GuardLinkForegroundService.sessionState.collectAsStateWithLifecycle()
+    val devices = (devicesState as? UiState.Success)?.data.orEmpty()
+    val selfDevice = devices.firstOrNull { it.id == localDeviceId }
+
+    var pairingCode by remember { mutableStateOf("") }
+    var showCameraPreview by remember { mutableStateOf(false) }
+    var cameraLens by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        GuardLinkForegroundService.startMonitor(context, "GuardLink Managed Device Active")
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showCameraPreview = true
+            onStartCameraSession(if (cameraLens == CameraSelector.LENS_FACING_FRONT) "FRONT" else "BACK")
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val granted = results.values.any { it }
+        if (granted) {
+            onUpdateConsent("locationConsent", true)
+            onSyncTelemetry(true)
+        }
+    }
+
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            onStartScreenShareSession()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.safeDrawing),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 600.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Top Header
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Managed Device",
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = "ID: ${localDeviceId.ifBlank { "initializing…" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Row {
+                        IconButton(onClick = onSwitchMode, modifier = Modifier.testTag("managed_switch_role")) {
+                            Icon(Icons.Rounded.SwapHoriz, contentDescription = "Switch role", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(onClick = onSignOut, modifier = Modifier.testTag("managed_sign_out")) {
+                            Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = "Sign out", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+
+            // Visible Active Foreground Session Banner
+            item {
+                AnimatedVisibility(visible = sessionState.running || isAlertSoundPlaying) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.error)
+                                )
+                                Column {
+                                    Text(
+                                        text = if (isAlertSoundPlaying) "RING ALERT PLAYING" else sessionState.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Visible indicator active • Stop anytime",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    if (isAlertSoundPlaying) onStopAlertSound()
+                                    if (showCameraPreview) {
+                                        showCameraPreview = false
+                                        onStopCameraSession()
+                                    }
+                                    if (sessionState.screenSharingActive) onStopScreenShareSession()
+                                    GuardLinkForegroundService.stop(context)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                            ) {
+                                Icon(if (isAlertSoundPlaying) Icons.Rounded.NotificationsOff else Icons.Rounded.Stop, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Stop")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Live Device Telemetry Summary Card
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.PhoneAndroid, null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(30.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = selfDevice?.displayName() ?: formatFriendlyDeviceName(Build.MANUFACTURER, Build.MODEL),
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text(
+                                    text = "Android ${Build.VERSION.RELEASE} • ${selfDevice?.networkDetail ?: "Tap Sync"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (selfDevice != null) {
+                                HealthRingGauge(score = selfDevice.healthScore.toInt(), size = 56.dp, strokeWidth = 5.dp)
+                            }
+                        }
+                        if (selfDevice != null) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                StatusBadge(label = selfDevice.status, color = MaterialTheme.colorScheme.secondary)
+                                StatusBadge(label = "BAT ${selfDevice.batteryPercent}%", color = MaterialTheme.colorScheme.primary, showDot = false)
+                                StatusBadge(label = "RAM ${formatMb(selfDevice.ramAvailableMb)}", color = MaterialTheme.colorScheme.tertiary, showDot = false)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    onSyncTelemetry(selfDevice?.locationConsent == true)
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        GuardLinkForegroundService.startMonitor(context, "GuardLink Managed Device Active")
+                                    }
+                                },
+                                enabled = !isSyncing,
+                                modifier = Modifier.weight(1f).testTag("managed_sync_button")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Sync & Monitor")
+                            }
+                            if (selfDevice != null) {
+                                OutlinedButton(
+                                    onClick = { onDisconnect(selfDevice) },
+                                    modifier = Modifier.weight(1f).testTag("managed_disconnect_button")
+                                ) {
+                                    Icon(Icons.Rounded.LinkOff, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Disconnect", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Consented CameraX Live Preview
+            if (showCameraPreview) {
+                item {
+                    ConsentedCameraPreviewCard(
+                        lensFacing = cameraLens,
+                        onSwitchLens = {
+                            cameraLens = if (cameraLens == CameraSelector.LENS_FACING_BACK) {
+                                CameraSelector.LENS_FACING_FRONT
+                            } else {
+                                CameraSelector.LENS_FACING_BACK
+                            }
+                        },
+                        onPhotoCaptured = onPhotoCaptured,
+                        onStop = {
+                            showCameraPreview = false
+                            onStopCameraSession()
+                        }
+                    )
+                }
+            }
+
+            // Permanent Gmail Auto-Pair & Mobile Data Sync Card
+            item {
+                val netLabel = when (liveNetworkStatus.kind) {
+                    NetworkKind.CELLULAR -> "MOBILE DATA"
+                    NetworkKind.WIFI -> "WI-FI"
+                    NetworkKind.ETHERNET -> "ETHERNET"
+                    NetworkKind.OFFLINE -> "OFFLINE"
+                    else -> if (liveNetworkStatus.connected) "ONLINE" else "OFFLINE"
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (pairingState.permanentlyPaired) "Permanently Paired via Gmail" else "Gmail Pairing Paused",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = ownerEmail.ifBlank { pairingState.pairedOwnerEmail },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                            StatusBadge(
+                                label = netLabel,
+                                color = if (liveNetworkStatus.connected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Text(
+                            text = "No need to pair again. Whenever Mobile Data or Wi-Fi is available, this device reconnects automatically to your Admin Panel.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Auto-Reconnect on Internet",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Switch(
+                                checked = pairingState.autoReconnectEnabled,
+                                onCheckedChange = onToggleAutoReconnect,
+                                modifier = Modifier.testTag("auto_reconnect_switch")
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Optional Pairing Code Verification (secondary fallback)
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.QrCode2, null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Optional: Manual Pairing Code", style = MaterialTheme.typography.titleSmall)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = pairingCode,
+                                onValueChange = { if (it.length <= 8) pairingCode = it.uppercase() },
+                                label = { Text("6-char code from Admin") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("pairing_code_input")
+                            )
+                            Button(
+                                onClick = {
+                                    onVerifyPairingCode(pairingCode)
+                                    pairingCode = ""
+                                },
+                                enabled = pairingCode.length >= 6,
+                                modifier = Modifier.testTag("verify_pairing_button")
+                            ) {
+                                Text("Pair")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Explicit User Consent Controls
+            item {
+                SectionHeader(
+                    title = "Consent & Privacy Controls",
+                    subtitle = "No hidden access — every sensitive capability requires your approval"
+                )
+            }
+
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ConsentToggleRow(
+                            icon = Icons.Rounded.LocationOn,
+                            title = "Share Foreground Location",
+                            subtitle = "Updates location only when requested in foreground",
+                            checked = selfDevice?.locationConsent == true,
+                            onCheckedChange = { enable ->
+                                if (enable) {
+                                    locationPermissionLauncher.launch(
+                                        arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+                                    )
+                                } else {
+                                    onUpdateConsent("locationConsent", false)
+                                }
+                            }
+                        )
+                        ConsentToggleRow(
+                            icon = Icons.Rounded.ContentPaste,
+                            title = "Clipboard Sharing Consent",
+                            subtitle = "Allow approved clipboard exchanges with Admin",
+                            checked = selfDevice?.clipboardConsent == true,
+                            onCheckedChange = { onUpdateConsent("clipboardConsent", it) }
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (showCameraPreview) {
+                                        showCameraPreview = false
+                                        onStopCameraSession()
+                                    } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                        showCameraPreview = true
+                                        onStartCameraSession(if (cameraLens == CameraSelector.LENS_FACING_FRONT) "FRONT" else "BACK")
+                                    } else {
+                                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).testTag("toggle_camera_preview_button")
+                            ) {
+                                Icon(Icons.Rounded.CameraAlt, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (showCameraPreview) "Stop Cam" else "Camera")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    if (sessionState.screenSharingActive) {
+                                        onStopScreenShareSession()
+                                    } else {
+                                        val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                                        mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).testTag("toggle_screen_share_button")
+                            ) {
+                                Icon(Icons.Rounded.ScreenShare, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (sessionState.screenSharingActive) "Stop Share" else "Share Screen")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp)
+        )
+    }
+}
+
+@Composable
+private fun ConsentToggleRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+            Column {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}

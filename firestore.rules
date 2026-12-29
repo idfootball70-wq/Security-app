@@ -1,0 +1,281 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isPastOrNowTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Validation Helpers ---
+    function isValidUserProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+        data.preferredMode in ['ADMIN', 'MANAGED'] &&
+        data.twoFactorEnabled is bool &&
+        (!('twoFactorPinHash' in data) || (data.twoFactorPinHash is string && data.twoFactorPinHash.size() <= 128)) &&
+        (!('twoFactorSalt' in data) || (data.twoFactorSalt is string && data.twoFactorSalt.size() <= 64)) &&
+        (!('pairingSecretFingerprint' in data) || (data.pairingSecretFingerprint is string && data.pairingSecretFingerprint.size() <= 128)) &&
+        isPastOrNowTimestamp(data.createdAt) &&
+        isPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidDevice(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 100 &&
+        data.model is string && data.model.size() >= 1 && data.model.size() <= 100 &&
+        (!('manufacturer' in data) || (data.manufacturer is string && data.manufacturer.size() <= 100)) &&
+        data.androidVersion is string && data.androidVersion.size() >= 1 && data.androidVersion.size() <= 40 &&
+        (!('sdkInt' in data) || (data.sdkInt is int && data.sdkInt >= 21 && data.sdkInt <= 100)) &&
+        data.status in ['ONLINE', 'OFFLINE', 'PENDING', 'DISCONNECTED'] &&
+        data.paired is bool &&
+        data.batteryPercent is int && data.batteryPercent >= 0 && data.batteryPercent <= 100 &&
+        data.charging is bool &&
+        (!('batteryTempC' in data) || (data.batteryTempC is number && data.batteryTempC >= -20 && data.batteryTempC <= 120)) &&
+        data.storageAvailableMb is int && data.storageAvailableMb >= 0 &&
+        data.storageTotalMb is int && data.storageTotalMb >= 0 &&
+        data.ramAvailableMb is int && data.ramAvailableMb >= 0 &&
+        data.ramTotalMb is int && data.ramTotalMb >= 0 &&
+        data.networkType in ['WIFI', 'CELLULAR', 'ETHERNET', 'OFFLINE', 'UNKNOWN'] &&
+        (!('networkDetail' in data) || (data.networkDetail is string && data.networkDetail.size() <= 120)) &&
+        (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90)) &&
+        (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180)) &&
+        (!('locationConsent' in data) || data.locationConsent is bool) &&
+        (!('cameraConsent' in data) || data.cameraConsent is bool) &&
+        (!('screenConsent' in data) || data.screenConsent is bool) &&
+        (!('clipboardConsent' in data) || data.clipboardConsent is bool) &&
+        (!('cameraActive' in data) || data.cameraActive is bool) &&
+        (!('screenSharingActive' in data) || data.screenSharingActive is bool) &&
+        data.healthScore is int && data.healthScore >= 0 && data.healthScore <= 100 &&
+        (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() <= 40)) &&
+        (!('keyFingerprint' in data) || (data.keyFingerprint is string && data.keyFingerprint.size() <= 128)) &&
+        (!('installedAppsCount' in data) || (data.installedAppsCount is int && data.installedAppsCount >= 0 && data.installedAppsCount <= 5000)) &&
+        (!('installedAppsSummary' in data) || (data.installedAppsSummary is list && data.installedAppsSummary.size() <= 30 && (data.installedAppsSummary.size() == 0 || data.installedAppsSummary[0] is string))) &&
+        isPastOrNowTimestamp(data.lastActiveAt) &&
+        isPastOrNowTimestamp(data.createdAt) &&
+        isPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidPairing(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.code is string && data.code.size() >= 6 && data.code.size() <= 12 &&
+        data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 100 &&
+        (!('deviceModel' in data) || (data.deviceModel is string && data.deviceModel.size() <= 100)) &&
+        (!('targetDeviceId' in data) || (data.targetDeviceId is string && data.targetDeviceId.size() <= 128)) &&
+        data.status in ['PENDING', 'APPROVED', 'REJECTED', 'REVOKED'] &&
+        (!('requestedBy' in data) || (data.requestedBy is string && data.requestedBy.size() <= 120)) &&
+        isPastOrNowTimestamp(data.createdAt) &&
+        isPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidCommand(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.targetDeviceId is string && data.targetDeviceId.size() >= 1 && data.targetDeviceId.size() <= 128 &&
+        (!('targetDeviceName' in data) || (data.targetDeviceName is string && data.targetDeviceName.size() <= 100)) &&
+        data.type in ['ALERT_SOUND', 'NOTIFICATION', 'CLIPBOARD_SHARE', 'TEXT_TRANSFER', 'OPEN_SETTINGS', 'CAMERA_REQUEST', 'CAMERA_STOP', 'SCREEN_SHARE_REQUEST', 'SCREEN_SHARE_STOP', 'FILE_LIST_REQUEST', 'FILE_TRANSFER', 'REFRESH_TELEMETRY', 'LOCK_GUIDE', 'DISCONNECT'] &&
+        data.payload is string && data.payload.size() <= 2000 &&
+        data.encrypted is bool &&
+        (!('iv' in data) || (data.iv is string && data.iv.size() <= 64)) &&
+        data.status in ['PENDING', 'AWAITING_CONSENT', 'EXECUTED', 'DECLINED', 'FAILED'] &&
+        (!('requestedBy' in data) || (data.requestedBy is string && data.requestedBy.size() <= 120)) &&
+        (!('responseMessage' in data) || (data.responseMessage is string && data.responseMessage.size() <= 500)) &&
+        data.requiresConsent is bool &&
+        isPastOrNowTimestamp(data.createdAt) &&
+        isPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidSharedFile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
+        data.category in ['IMAGE', 'VIDEO', 'AUDIO', 'DOCUMENT', 'OTHER'] &&
+        data.sizeBytes is int && data.sizeBytes >= 0 &&
+        data.folderPath is string && data.folderPath.size() >= 1 && data.folderPath.size() <= 240 &&
+        (!('sha256' in data) || (data.sha256 is string && data.sha256.size() <= 128)) &&
+        data.status in ['INDEXED', 'TRANSFERRING', 'SHARED', 'RENAMED', 'MOVED', 'DELETED'] &&
+        (!('localUri' in data) || (data.localUri is string && data.localUri.size() <= 500)) &&
+        data.encrypted is bool &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 4000)) &&
+        isPastOrNowTimestamp(data.createdAt) &&
+        isPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidSession(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+        data.kind in ['CAMERA', 'SCREEN'] &&
+        data.cameraFacing in ['BACK', 'FRONT', 'NONE'] &&
+        data.state in ['REQUESTED', 'CONSENT_GRANTED', 'ACTIVE', 'STOPPED', 'DECLINED'] &&
+        (!('sdpOffer' in data) || (data.sdpOffer is string && data.sdpOffer.size() <= 8000)) &&
+        (!('sdpAnswer' in data) || (data.sdpAnswer is string && data.sdpAnswer.size() <= 8000)) &&
+        (!('encryptionTag' in data) || (data.encryptionTag is string && data.encryptionTag.size() <= 128)) &&
+        data.recording is bool &&
+        isPastOrNowTimestamp(data.createdAt) &&
+        isPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidAuditLog(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+        (!('deviceName' in data) || (data.deviceName is string && data.deviceName.size() <= 100)) &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 120 &&
+        data.actor is string && data.actor.size() >= 1 && data.actor.size() <= 120 &&
+        data.severity in ['INFO', 'WARNING', 'CRITICAL'] &&
+        data.details is string && data.details.size() <= 600 &&
+        (!('encrypted' in data) || data.encrypted is bool) &&
+        isPastOrNowTimestamp(data.createdAt);
+    }
+
+    // --- /users/{userId} ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'displayName', 'preferredMode', 'twoFactorEnabled', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'preferredMode', 'twoFactorEnabled', 'twoFactorPinHash', 'twoFactorSalt', 'pairingSecretFingerprint', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming(), userId);
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'preferredMode', 'twoFactorEnabled', 'twoFactorPinHash', 'twoFactorSalt', 'pairingSecretFingerprint', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // --- /users/{userId}/devices/{deviceId} ---
+      match /devices/{deviceId} {
+        allow get: if isOwner(userId) && isValidId(deviceId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidId(deviceId) &&
+          incoming().keys().hasAll(['userId', 'deviceName', 'model', 'androidVersion', 'status', 'paired', 'batteryPercent', 'charging', 'storageAvailableMb', 'storageTotalMb', 'ramAvailableMb', 'ramTotalMb', 'networkType', 'healthScore', 'lastActiveAt', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'deviceName', 'model', 'manufacturer', 'androidVersion', 'sdkInt', 'status', 'paired', 'batteryPercent', 'charging', 'batteryTempC', 'storageAvailableMb', 'storageTotalMb', 'ramAvailableMb', 'ramTotalMb', 'networkType', 'networkDetail', 'latitude', 'longitude', 'locationConsent', 'cameraConsent', 'screenConsent', 'clipboardConsent', 'cameraActive', 'screenSharingActive', 'healthScore', 'appVersion', 'keyFingerprint', 'installedAppsCount', 'installedAppsSummary', 'lastActiveAt', 'createdAt', 'updatedAt']) &&
+          isValidDevice(incoming(), userId);
+        allow update: if isOwner(userId) &&
+          isValidId(deviceId) &&
+          isValidDevice(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'model', 'manufacturer', 'androidVersion', 'sdkInt', 'status', 'paired', 'batteryPercent', 'charging', 'batteryTempC', 'storageAvailableMb', 'storageTotalMb', 'ramAvailableMb', 'ramTotalMb', 'networkType', 'networkDetail', 'latitude', 'longitude', 'locationConsent', 'cameraConsent', 'screenConsent', 'clipboardConsent', 'cameraActive', 'screenSharingActive', 'healthScore', 'appVersion', 'keyFingerprint', 'installedAppsCount', 'installedAppsSummary', 'lastActiveAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(deviceId);
+      }
+
+      // --- /users/{userId}/pairings/{pairingId} ---
+      match /pairings/{pairingId} {
+        allow get: if isOwner(userId) && isValidId(pairingId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidId(pairingId) &&
+          incoming().keys().hasAll(['userId', 'code', 'deviceName', 'status', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'code', 'deviceName', 'deviceModel', 'targetDeviceId', 'status', 'requestedBy', 'createdAt', 'updatedAt']) &&
+          isValidPairing(incoming(), userId);
+        allow update: if isOwner(userId) &&
+          isValidId(pairingId) &&
+          isValidPairing(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().code == existing().code &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'deviceModel', 'targetDeviceId', 'status', 'requestedBy', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(pairingId);
+      }
+
+      // --- /users/{userId}/commands/{commandId} ---
+      match /commands/{commandId} {
+        allow get: if isOwner(userId) && isValidId(commandId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidId(commandId) &&
+          incoming().keys().hasAll(['userId', 'targetDeviceId', 'type', 'payload', 'encrypted', 'status', 'requiresConsent', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'targetDeviceId', 'targetDeviceName', 'type', 'payload', 'encrypted', 'iv', 'status', 'requestedBy', 'responseMessage', 'requiresConsent', 'createdAt', 'updatedAt']) &&
+          isValidCommand(incoming(), userId);
+        allow update: if isOwner(userId) &&
+          isValidId(commandId) &&
+          isValidCommand(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().targetDeviceId == existing().targetDeviceId &&
+          incoming().type == existing().type &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'responseMessage', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(commandId);
+      }
+
+      // --- /users/{userId}/files/{fileId} ---
+      match /files/{fileId} {
+        allow get: if isOwner(userId) && isValidId(fileId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidId(fileId) &&
+          incoming().keys().hasAll(['userId', 'deviceId', 'name', 'mimeType', 'category', 'sizeBytes', 'folderPath', 'status', 'encrypted', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'deviceId', 'name', 'mimeType', 'category', 'sizeBytes', 'folderPath', 'sha256', 'status', 'localUri', 'encrypted', 'notes', 'createdAt', 'updatedAt']) &&
+          isValidSharedFile(incoming(), userId);
+        allow update: if isOwner(userId) &&
+          isValidId(fileId) &&
+          isValidSharedFile(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().deviceId == existing().deviceId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'folderPath', 'status', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(fileId);
+      }
+
+      // --- /users/{userId}/sessions/{sessionId} ---
+      match /sessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidId(sessionId) &&
+          incoming().keys().hasAll(['userId', 'deviceId', 'kind', 'cameraFacing', 'state', 'recording', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'deviceId', 'kind', 'cameraFacing', 'state', 'sdpOffer', 'sdpAnswer', 'encryptionTag', 'recording', 'createdAt', 'updatedAt']) &&
+          isValidSession(incoming(), userId);
+        allow update: if isOwner(userId) &&
+          isValidId(sessionId) &&
+          isValidSession(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().deviceId == existing().deviceId &&
+          incoming().kind == existing().kind &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['cameraFacing', 'state', 'sdpOffer', 'sdpAnswer', 'encryptionTag', 'recording', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(sessionId);
+      }
+
+      // --- /users/{userId}/audit_logs/{logId} (Immutable append-only) ---
+      match /audit_logs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidId(logId) &&
+          incoming().keys().hasAll(['userId', 'deviceId', 'action', 'actor', 'severity', 'details', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'deviceId', 'deviceName', 'action', 'actor', 'severity', 'details', 'encrypted', 'createdAt']) &&
+          isValidAuditLog(incoming(), userId);
+        allow update, delete: if false;
+      }
+    }
+  }
+}
