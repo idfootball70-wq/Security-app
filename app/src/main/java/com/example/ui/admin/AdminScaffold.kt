@@ -111,6 +111,7 @@ fun AdminScaffold(
     onDispatchCommand: (ManagedDevice, CommandType, String, Boolean) -> Unit,
     onDisconnectDevice: (ManagedDevice) -> Unit,
     onShareFile: (String, String, Long, String, String) -> Unit,
+    onSaveRemoteTextEdit: (ManagedDevice, SharedFile, String) -> Unit,
     onRenameFile: (SharedFile, String) -> Unit,
     onMoveFile: (SharedFile, String) -> Unit,
     onCopyFile: (SharedFile) -> Unit,
@@ -268,11 +269,43 @@ fun AdminScaffold(
                     }
                     composable(AdminRoutes.FILES) {
                         SharedFilesScreen(
+                            ownerUid = ownerUid,
                             localDeviceId = localDeviceId,
                             devicesState = devicesState,
                             filesState = filesState,
+                            sessionsState = sessionsState,
                             onRequestFolderList = { dev, payload ->
                                 onDispatchCommand(dev, CommandType.FILE_LIST_REQUEST, payload, true)
+                            },
+                            onReadRemoteFile = { dev, file ->
+                                val safeName = file.name.replace("|", "_")
+                                val safeMime = file.mimeType.ifBlank { "application/octet-stream" }.replace("|", "_")
+                                onDispatchCommand(
+                                    dev,
+                                    CommandType.FILE_TRANSFER,
+                                    "READ|$safeName|$safeMime|${file.localUri}",
+                                    true
+                                )
+                            },
+                            onSaveRemoteTextEdit = onSaveRemoteTextEdit,
+                            onRenameRemoteFile = { dev, file, newName ->
+                                val safeNewName = newName.trim().replace("|", "_")
+                                val safeFolder = file.folderPath.replace("|", "_")
+                                onDispatchCommand(
+                                    dev,
+                                    CommandType.FILE_TRANSFER,
+                                    "RENAME|$safeNewName|$safeFolder|${file.localUri}",
+                                    true
+                                )
+                            },
+                            onDeleteRemoteFile = { dev, file ->
+                                val safeFolder = file.folderPath.replace("|", "_")
+                                onDispatchCommand(
+                                    dev,
+                                    CommandType.FILE_TRANSFER,
+                                    "DELETE|$safeFolder|${file.localUri}",
+                                    true
+                                )
                             },
                             onShareFile = onShareFile,
                             onRenameFile = onRenameFile,

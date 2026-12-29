@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.FileCategory
 import com.example.data.model.ManagedDevice
+import com.example.data.model.RemoteSession
 import com.example.data.model.SharedFile
 import com.example.data.model.UiState
 import com.example.data.model.displayName
@@ -74,10 +75,16 @@ import com.example.ui.components.formatTimestampShort
 
 @Composable
 fun SharedFilesScreen(
+    ownerUid: String,
     localDeviceId: String,
     devicesState: UiState<List<ManagedDevice>>,
     filesState: UiState<List<SharedFile>>,
+    sessionsState: UiState<List<RemoteSession>>,
     onRequestFolderList: (ManagedDevice, String) -> Unit,
+    onReadRemoteFile: (ManagedDevice, SharedFile) -> Unit,
+    onSaveRemoteTextEdit: (ManagedDevice, SharedFile, String) -> Unit,
+    onRenameRemoteFile: (ManagedDevice, SharedFile, String) -> Unit,
+    onDeleteRemoteFile: (ManagedDevice, SharedFile) -> Unit,
     onShareFile: (name: String, mimeType: String, sizeBytes: Long, folderPath: String, localUri: String) -> Unit,
     onRenameFile: (SharedFile, String) -> Unit,
     onMoveFile: (SharedFile, String) -> Unit,
@@ -93,6 +100,10 @@ fun SharedFilesScreen(
     var renameTarget by remember { mutableStateOf<SharedFile?>(null) }
     var moveTarget by remember { mutableStateOf<SharedFile?>(null) }
     var deleteTarget by remember { mutableStateOf<SharedFile?>(null) }
+    var viewingRemoteFile by remember { mutableStateOf<Pair<ManagedDevice, SharedFile>?>(null) }
+    var viewingPrevSeq by remember { mutableStateOf(-1L) }
+
+    val allSessions = (sessionsState as? UiState.Success)?.data.orEmpty()
 
     val defaultDeviceId = remember(devices, localDeviceId) {
         devices.firstOrNull { it.id != localDeviceId }?.id ?: devices.firstOrNull()?.id.orEmpty()
@@ -290,6 +301,14 @@ fun SharedFilesScreen(
                                 }
                                 onRequestFolderList(selectedDevice, "SUB|$nextPath|${item.localUri}")
                             }
+                        },
+                        onOpenFile = {
+                            if (!isFolder && selectedDevice != null && item.localUri.isNotBlank()) {
+                                val existingSession = allSessions.firstOrNull { it.id == "file_${selectedDevice.id}" }
+                                viewingPrevSeq = existingSession?.liveFrameSeq ?: -1L
+                                viewingRemoteFile = selectedDevice to item
+                                onReadRemoteFile(selectedDevice, item)
+                            }
                         }
                     )
                 }
@@ -445,6 +464,31 @@ fun SharedFilesScreen(
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } }
         )
     }
+
+    viewingRemoteFile?.let { (targetDev, targetFile) ->
+        val fileSession = allSessions.firstOrNull { it.id == "file_${targetDev.id}" }
+        RemoteFileViewerDialog(
+            targetDevice = targetDev,
+            file = targetFile,
+            ownerUid = ownerUid,
+            previousSeq = viewingPrevSeq,
+            session = fileSession,
+            onRetryRead = {
+                viewingPrevSeq = fileSession?.liveFrameSeq ?: -1L
+                onReadRemoteFile(targetDev, targetFile)
+            },
+            onSaveTextEdit = { newText ->
+                onSaveRemoteTextEdit(targetDev, targetFile, newText)
+            },
+            onRename = { newName ->
+                onRenameRemoteFile(targetDev, targetFile, newName)
+            },
+            onDelete = {
+                onDeleteRemoteFile(targetDev, targetFile)
+            },
+            onDismiss = { viewingRemoteFile = null }
+        )
+    }
 }
 
 private fun isDirectoryRecord(file: SharedFile): Boolean {
@@ -455,7 +499,8 @@ private fun isDirectoryRecord(file: SharedFile): Boolean {
 private fun IndexedFileRow(
     file: SharedFile,
     isFolder: Boolean,
-    onOpenFolder: () -> Unit
+    onOpenFolder: () -> Unit,
+    onOpenFile: () -> Unit
 ) {
     val icon = if (isFolder) {
         Icons.Rounded.Folder
@@ -469,7 +514,7 @@ private fun IndexedFileRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (isFolder) Modifier.clickable(onClick = onOpenFolder) else Modifier),
+            .clickable(onClick = if (isFolder) onOpenFolder else onOpenFile),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -493,19 +538,18 @@ private fun IndexedFileRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (isFolder) "Tap to open folder" else formatBytes(file.sizeBytes),
+                    text = if (isFolder) "Tap to open folder" else "${formatBytes(file.sizeBytes)} • Tap to read / edit / download",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            if (isFolder) {
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = "Open folder",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = if (isFolder) "Open folder" else "Open file",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

@@ -196,6 +196,9 @@ private fun AuthenticatedGuardLinkApp(
                     onShareFile = { name, mime, size, folder, uri ->
                         viewModel.shareAuthorizedFile(name, mime, size, folder, uri)
                     },
+                    onSaveRemoteTextEdit = { dev, file, newText ->
+                        viewModel.saveRemoteTextEdit(dev, file.localUri, file.folderPath, newText)
+                    },
                     onRenameFile = { file, newName -> viewModel.renameFile(file, newName) },
                     onMoveFile = { file, newFolder -> viewModel.moveFile(file, newFolder) },
                     onCopyFile = { viewModel.copyFileRecord(it) },

@@ -129,13 +129,13 @@ service cloud.firestore {
     function isValidSession(data, userId) {
       return data.userId is string && data.userId == userId &&
         data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
-        data.kind in ['CAMERA', 'SCREEN'] &&
+        data.kind in ['CAMERA', 'SCREEN', 'FILE'] &&
         data.cameraFacing in ['BACK', 'FRONT', 'NONE'] &&
         data.state in ['REQUESTED', 'CONSENT_GRANTED', 'ACTIVE', 'STOPPED', 'DECLINED'] &&
         (!('sdpOffer' in data) || (data.sdpOffer is string && data.sdpOffer.size() <= 8000)) &&
         (!('sdpAnswer' in data) || (data.sdpAnswer is string && data.sdpAnswer.size() <= 8000)) &&
         (!('encryptionTag' in data) || (data.encryptionTag is string && data.encryptionTag.size() <= 128)) &&
-        (!('liveFrame' in data) || (data.liveFrame is string && data.liveFrame.size() <= 180000)) &&
+        (!('liveFrame' in data) || (data.liveFrame is string && data.liveFrame.size() <= 700000)) &&
         (!('liveFrameSeq' in data) || (data.liveFrameSeq is int && data.liveFrameSeq >= 0)) &&
         data.recording is bool &&
         isPastOrNowTimestamp(data.createdAt) &&

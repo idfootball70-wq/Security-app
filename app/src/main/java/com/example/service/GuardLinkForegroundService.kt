@@ -38,6 +38,7 @@ import com.example.data.model.RemoteCommand
 import com.example.data.repository.GuardLinkRepository
 import com.example.device.DeviceTelemetryCollector
 import com.example.device.RemoteActionExecutor
+import com.example.device.RemoteFileTransferHelper
 import com.example.device.SafFolderSyncHelper
 import com.example.security.CryptoManager
 import com.google.firebase.Firebase
@@ -236,7 +237,8 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                     } ?: return@collect
 
                     val trusted = prefs.trustedCommandTypesFlow.first()
-                    val folderGranted = nextPending.type == CommandType.FILE_LIST_REQUEST.name &&
+                    val folderGranted = (nextPending.type == CommandType.FILE_LIST_REQUEST.name ||
+                        nextPending.type == CommandType.FILE_TRANSFER.name) &&
                         prefs.sharedFoldersFlow.first().isNotEmpty()
                     val alwaysAllowedInBg = nextPending.type == CommandType.CAMERA_STOP.name ||
                         nextPending.type == CommandType.SCREEN_SHARE_STOP.name ||
@@ -310,6 +312,16 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                     context = applicationContext,
                     prefs = prefs,
                     repository = repository,
+                    deviceId = deviceId,
+                    payload = payload
+                )
+            }
+            CommandType.FILE_TRANSFER -> {
+                RemoteFileTransferHelper.handleCommand(
+                    context = applicationContext,
+                    prefs = prefs,
+                    repository = repository,
+                    ownerUid = ownerUid,
                     deviceId = deviceId,
                     payload = payload
                 )

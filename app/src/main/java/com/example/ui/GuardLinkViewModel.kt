@@ -24,6 +24,7 @@ import com.example.device.DeviceTelemetryCollector
 import com.example.device.LiveNetworkStatus
 import com.example.device.NetworkMonitor
 import com.example.device.RemoteActionExecutor
+import com.example.device.RemoteFileTransferHelper
 import com.example.device.SafFolderBrowser
 import com.example.device.SafFolderSyncHelper
 import com.example.security.CryptoManager
@@ -221,7 +222,8 @@ class GuardLinkViewModel(
                     }
                     if (nextPending != null) {
                         val trusted = prefs.trustedCommandTypesFlow.first()
-                        val folderAlreadyGranted = nextPending.type == CommandType.FILE_LIST_REQUEST.name &&
+                        val folderAlreadyGranted = (nextPending.type == CommandType.FILE_LIST_REQUEST.name ||
+                            nextPending.type == CommandType.FILE_TRANSFER.name) &&
                             prefs.sharedFoldersFlow.first().isNotEmpty()
                         if (nextPending.type in trusted || folderAlreadyGranted) {
                             if (GuardLinkForegroundService.claimCommand(nextPending.id)) {
@@ -611,6 +613,17 @@ class GuardLinkViewModel(
                 CommandType.FILE_LIST_REQUEST -> {
                     syncAuthorizedFolderFromPayload(context, payload)
                 }
+                CommandType.FILE_TRANSFER -> {
+                    val myId = _localDeviceId.value.ifBlank { prefs.getOrCreateDeviceId() }
+                    RemoteFileTransferHelper.handleCommand(
+                        context = context,
+                        prefs = prefs,
+                        repository = repository,
+                        ownerUid = currentUserId,
+                        deviceId = myId,
+                        payload = payload
+                    )
+                }
                 else -> "Approved — open Managed Console for Android OS Screen prompt"
             }
             val auditResponse = if (autoApproved) "$message (auto-allowed)" else message
@@ -651,7 +664,8 @@ class GuardLinkViewModel(
             try {
                 appContext.contentResolver.releasePersistableUriPermission(
                     android.net.Uri.parse(uriString),
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
             } catch (_: Exception) {
             }
@@ -667,13 +681,56 @@ class GuardLinkViewModel(
                 try {
                     appContext.contentResolver.releasePersistableUriPermission(
                         android.net.Uri.parse(folder.uri),
-                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     )
                 } catch (_: Exception) {
                 }
             }
             prefs.clearSharedFolder()
             _events.tryEmit("All folder access revoked")
+        }
+    }
+
+    fun saveRemoteTextEdit(
+        targetDevice: ManagedDevice,
+        packedRef: String,
+        folderPath: String,
+        newText: String
+    ) {
+        viewModelScope.launch {
+            val rawBytes = newText.toByteArray(Charsets.UTF_8)
+            if (rawBytes.size > 450_000) {
+                _events.tryEmit("Text too large to save (max 450 KB)")
+                return@launch
+            }
+            val packed = withContext(Dispatchers.Default) {
+                CryptoManager.encryptBytesToPacked(rawBytes, currentUserId)
+            }
+            val seq = System.currentTimeMillis()
+            val upsertRes = repository.upsertFileTransferSession(
+                sessionId = "write_${targetDevice.id}",
+                deviceId = targetDevice.id,
+                metaOffer = "WRITE|${rawBytes.size}",
+                encryptedBytesPacked = packed,
+                seq = seq,
+                state = "ACTIVE"
+            )
+            upsertRes.onSuccess {
+                repository.dispatchCommand(
+                    targetDeviceId = targetDevice.id,
+                    targetDeviceName = targetDevice.displayName(),
+                    type = CommandType.FILE_TRANSFER,
+                    plaintextPayload = "WRITE_FROM_SESSION|${folderPath.replace("|", "_")}|$packedRef",
+                    encrypt = true
+                ).onSuccess {
+                    _events.tryEmit("Saving edited file to ${targetDevice.displayName()}…")
+                }.onFailure { err ->
+                    _events.tryEmit(err.localizedMessage ?: "Failed to queue file save")
+                }
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "Failed to upload file edit")
+            }
         }
     }
 
