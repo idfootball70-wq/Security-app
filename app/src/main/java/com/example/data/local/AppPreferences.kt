@@ -20,6 +20,13 @@ data class PersistentPairingState(
     val autoReconnectEnabled: Boolean = true
 )
 
+data class SharedFolderAccess(
+    val uri: String = "",
+    val displayName: String = ""
+) {
+    val isGranted: Boolean get() = uri.isNotBlank()
+}
+
 class AppPreferences(private val context: Context) {
     private val keyDeviceId = stringPreferencesKey("local_device_id")
     private val keyOperatingMode = stringPreferencesKey("operating_mode")
@@ -31,6 +38,8 @@ class AppPreferences(private val context: Context) {
     private val keyAutoReconnect = booleanPreferencesKey("auto_reconnect_enabled")
     private val keyTrustedCommands = stringSetPreferencesKey("trusted_command_types")
     private val keyMonitoringNotifications = booleanPreferencesKey("monitoring_notifications_enabled")
+    private val keySharedFolderUri = stringPreferencesKey("shared_folder_uri")
+    private val keySharedFolderName = stringPreferencesKey("shared_folder_name")
 
     val darkThemeFlow: Flow<Boolean> = context.guardLinkDataStore.data.map { prefs ->
         prefs[keyDarkTheme] ?: true
@@ -55,6 +64,13 @@ class AppPreferences(private val context: Context) {
 
     val monitoringNotificationsEnabledFlow: Flow<Boolean> = context.guardLinkDataStore.data.map { prefs ->
         prefs[keyMonitoringNotifications] ?: true
+    }
+
+    val sharedFolderFlow: Flow<SharedFolderAccess> = context.guardLinkDataStore.data.map { prefs ->
+        SharedFolderAccess(
+            uri = prefs[keySharedFolderUri].orEmpty(),
+            displayName = prefs[keySharedFolderName].orEmpty()
+        )
     }
 
     suspend fun getOrCreateDeviceId(): String {
@@ -129,6 +145,20 @@ class AppPreferences(private val context: Context) {
     suspend fun setMonitoringNotificationsEnabled(enabled: Boolean) {
         context.guardLinkDataStore.edit { prefs ->
             prefs[keyMonitoringNotifications] = enabled
+        }
+    }
+
+    suspend fun saveSharedFolder(uri: String, displayName: String) {
+        context.guardLinkDataStore.edit { prefs ->
+            prefs[keySharedFolderUri] = uri
+            prefs[keySharedFolderName] = displayName
+        }
+    }
+
+    suspend fun clearSharedFolder() {
+        context.guardLinkDataStore.edit { prefs ->
+            prefs.remove(keySharedFolderUri)
+            prefs.remove(keySharedFolderName)
         }
     }
 }

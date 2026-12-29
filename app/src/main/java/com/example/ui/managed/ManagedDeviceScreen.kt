@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Notifications
@@ -84,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.PersistentPairingState
+import com.example.data.local.SharedFolderAccess
 import com.example.data.model.CommandType
 import com.example.data.model.ManagedDevice
 import com.example.data.model.NetworkKind
@@ -91,6 +93,7 @@ import com.example.data.model.UiState
 import com.example.data.model.displayName
 import com.example.data.model.formatFriendlyDeviceName
 import com.example.device.LiveNetworkStatus
+import com.example.device.SafFolderBrowser
 import com.example.service.GuardLinkForegroundService
 import com.example.ui.components.HealthRingGauge
 import com.example.ui.components.SectionHeader
@@ -105,6 +108,7 @@ fun ManagedDeviceScreen(
     liveNetworkStatus: LiveNetworkStatus,
     trustedCommandTypes: Set<String>,
     monitoringNotificationsEnabled: Boolean,
+    sharedFolder: SharedFolderAccess,
     localDeviceId: String,
     devicesState: UiState<List<ManagedDevice>>,
     snackbarHostState: SnackbarHostState,
@@ -114,6 +118,8 @@ fun ManagedDeviceScreen(
     onSyncTelemetry: (includeLocation: Boolean) -> Unit,
     onToggleAutoReconnect: (Boolean) -> Unit,
     onToggleMonitoringNotifications: (Boolean) -> Unit,
+    onSaveSharedFolder: (uri: String, displayName: String) -> Unit,
+    onRevokeSharedFolder: () -> Unit,
     onRevokeTrustedCommand: (String) -> Unit,
     onClearAllTrustedCommands: () -> Unit,
     onVerifyPairingCode: (String) -> Unit,
@@ -191,6 +197,23 @@ fun ManagedDeviceScreen(
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             onStartScreenShareSession()
+        }
+    }
+
+    // One-time permanent SAF folder access (Google Play Policy compliant)
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+            val label = SafFolderBrowser.getTreeDisplayName(context, treeUri)
+            onSaveSharedFolder(treeUri.toString(), label)
         }
     }
 
@@ -611,6 +634,51 @@ fun ManagedDeviceScreen(
                             },
                             switchModifier = Modifier.testTag("monitoring_notifications_switch")
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Remote File Manager Folder", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = if (sharedFolder.isGranted) {
+                                        "Allowed once: /${sharedFolder.displayName} (permanent)"
+                                    } else {
+                                        "Allow one folder once so Admin can browse without asking again."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (sharedFolder.isGranted) {
+                                TextButton(
+                                    onClick = onRevokeSharedFolder,
+                                    modifier = Modifier.testTag("revoke_shared_folder_button")
+                                ) {
+                                    Text("Revoke", color = MaterialTheme.colorScheme.error, maxLines = 1)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { folderPickerLauncher.launch(null) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("allow_shared_folder_button")
+                                ) {
+                                    Text("Allow", maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                        if (sharedFolder.isGranted) {
+                            OutlinedButton(
+                                onClick = { folderPickerLauncher.launch(null) },
+                                modifier = Modifier.fillMaxWidth().testTag("change_shared_folder_button")
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Change Allowed Folder", maxLines = 1, softWrap = false)
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(
                                 onClick = {

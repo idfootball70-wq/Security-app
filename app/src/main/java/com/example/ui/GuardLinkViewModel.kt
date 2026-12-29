@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppPreferences
 import com.example.data.local.PersistentPairingState
+import com.example.data.local.SharedFolderAccess
 import com.example.data.model.AuditLog
 import com.example.data.model.CommandType
 import com.example.data.model.DeviceRole
@@ -23,6 +24,7 @@ import com.example.device.DeviceTelemetryCollector
 import com.example.device.LiveNetworkStatus
 import com.example.device.NetworkMonitor
 import com.example.device.RemoteActionExecutor
+import com.example.device.SafFolderBrowser
 import com.example.security.CryptoManager
 import com.example.service.GuardLinkForegroundService
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -102,6 +104,12 @@ class GuardLinkViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
         initialValue = true
+    )
+
+    val sharedFolder: StateFlow<SharedFolderAccess> = prefs.sharedFolderFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = SharedFolderAccess()
     )
 
     val networkStatus: StateFlow<LiveNetworkStatus> = networkMonitor.observeNetworkStatus().stateIn(
@@ -205,7 +213,9 @@ class GuardLinkViewModel(
                     }
                     if (nextPending != null) {
                         val trusted = prefs.trustedCommandTypesFlow.first()
-                        if (nextPending.type in trusted) {
+                        val folderAlreadyGranted = nextPending.type == CommandType.FILE_LIST_REQUEST.name &&
+                            prefs.sharedFolderFlow.first().isGranted
+                        if (nextPending.type in trusted || folderAlreadyGranted) {
                             acceptIncomingCommand(
                                 context = appContext,
                                 command = nextPending,
@@ -588,6 +598,9 @@ class GuardLinkViewModel(
                     )
                     "Screen share stopped"
                 }
+                CommandType.FILE_LIST_REQUEST -> {
+                    syncAuthorizedFolderFromPayload(context, payload)
+                }
                 else -> "Approved — open Managed Console for Android OS Screen prompt"
             }
             val auditResponse = if (autoApproved) "$message (auto-allowed)" else message
@@ -613,6 +626,68 @@ class GuardLinkViewModel(
             prefs.clearTrustedCommandTypes()
             _events.tryEmit("All auto-allow approvals reset")
         }
+    }
+
+    fun saveSharedFolderAccess(uriString: String, displayName: String) {
+        viewModelScope.launch {
+            prefs.saveSharedFolder(uriString, displayName)
+            val resultMsg = syncAuthorizedFolderFromPayload(appContext, "")
+            _events.tryEmit("Folder allowed: $displayName • $resultMsg")
+        }
+    }
+
+    fun revokeSharedFolderAccess() {
+        viewModelScope.launch {
+            val existing = prefs.sharedFolderFlow.first()
+            if (existing.uri.isNotBlank()) {
+                try {
+                    appContext.contentResolver.releasePersistableUriPermission(
+                        android.net.Uri.parse(existing.uri),
+                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {
+                }
+            }
+            prefs.clearSharedFolder()
+            _events.tryEmit("Folder access revoked")
+        }
+    }
+
+    private suspend fun syncAuthorizedFolderFromPayload(context: Context, payload: String): String {
+        val access = prefs.sharedFolderFlow.first()
+        if (!access.isGranted) {
+            return "No folder authorized yet — tap Allow Folder once on Managed Device"
+        }
+        val treeUri = try {
+            android.net.Uri.parse(access.uri)
+        } catch (_: Exception) {
+            return "Invalid saved folder URI"
+        }
+        val myId = _localDeviceId.value.ifBlank { prefs.getOrCreateDeviceId() }
+        val isSub = payload.startsWith("SUB|")
+        val parts = if (isSub) payload.split("|", limit = 3) else emptyList()
+        val folderPath = if (parts.size == 3 && parts[1].isNotBlank()) {
+            parts[1]
+        } else {
+            "/${access.displayName.ifBlank { "Authorized" }}"
+        }
+        val parentDocId = if (parts.size == 3 && parts[2].isNotBlank()) parts[2] else null
+
+        val listResult = withContext(Dispatchers.IO) {
+            SafFolderBrowser.listChildren(context, treeUri, parentDocId)
+        }
+        return listResult.fold(
+            onSuccess = { entries ->
+                repository.replaceIndexedFolderFiles(myId, folderPath, entries)
+                    .fold(
+                        onSuccess = { count -> "Synced $count item(s) from $folderPath" },
+                        onFailure = { it.localizedMessage ?: "Failed to sync file index" }
+                    )
+            },
+            onFailure = { err ->
+                "Unable to read folder (${err.localizedMessage ?: "permission needed"})"
+            }
+        )
     }
 
     fun declineIncomingCommand(command: RemoteCommand) {

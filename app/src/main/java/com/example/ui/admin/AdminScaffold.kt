@@ -268,7 +268,12 @@ fun AdminScaffold(
                     }
                     composable(AdminRoutes.FILES) {
                         SharedFilesScreen(
+                            localDeviceId = localDeviceId,
+                            devicesState = devicesState,
                             filesState = filesState,
+                            onRequestFolderList = { dev, payload ->
+                                onDispatchCommand(dev, CommandType.FILE_LIST_REQUEST, payload, true)
+                            },
                             onShareFile = onShareFile,
                             onRenameFile = onRenameFile,
                             onMoveFile = onMoveFile,

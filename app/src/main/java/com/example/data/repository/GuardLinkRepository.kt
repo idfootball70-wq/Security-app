@@ -613,6 +613,66 @@ class GuardLinkRepository(
         }
     }
 
+    suspend fun replaceIndexedFolderFiles(
+        deviceId: String,
+        folderPath: String,
+        entries: List<com.example.device.IndexedFolderEntry>
+    ): Result<Int> {
+        val path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/files"
+        return try {
+            val uid = requireUserId()
+            val filesCol = userDoc(uid).collection("files")
+            val oldSnap = filesCol
+                .whereEqualTo("deviceId", deviceId)
+                .whereEqualTo("status", "INDEXED")
+                .get()
+                .await()
+
+            val batch = db.batch()
+            oldSnap.documents.forEach { doc -> batch.delete(doc.reference) }
+
+            val cleanFolder = folderPath.trim().ifBlank { "/Authorized" }.take(240)
+            entries.take(40).forEach { entry ->
+                val ref = filesCol.document()
+                val safeName = entry.name.trim().ifBlank { "Item" }.take(200)
+                val safeMime = entry.mimeType.trim().ifBlank { "application/octet-stream" }.take(120)
+                val category = if (entry.isDirectory) "OTHER" else FileCategory.fromMime(safeMime).name
+                val docMap = mapOf(
+                    "userId" to uid,
+                    "deviceId" to deviceId.take(128),
+                    "name" to safeName,
+                    "mimeType" to safeMime,
+                    "category" to category,
+                    "sizeBytes" to entry.sizeBytes.coerceAtLeast(0L),
+                    "folderPath" to cleanFolder,
+                    "sha256" to CryptoManager.sha256Hex("${entry.documentId}:$uid").take(32),
+                    "status" to "INDEXED",
+                    "localUri" to entry.documentId.take(500),
+                    "encrypted" to false,
+                    "notes" to (if (entry.isDirectory) "FOLDER" else "FILE"),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                batch.set(ref, docMap)
+            }
+            batch.commit().await()
+            appendAuditLog(
+                deviceId = deviceId,
+                deviceName = android.os.Build.MODEL,
+                action = "FILE_INDEX_SYNCED",
+                actor = "Managed Device",
+                severity = "INFO",
+                details = "Synced ${entries.size} item(s) from $cleanFolder"
+            )
+            Result.success(entries.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateFileMetadata(file: SharedFile, newName: String? = null, newFolder: String? = null, status: String? = null): Result<Unit> {
         var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/files/${file.id}"
         return try {
