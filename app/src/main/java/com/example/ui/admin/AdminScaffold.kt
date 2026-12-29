@@ -125,12 +125,19 @@ fun AdminScaffold(
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: AdminRoutes.DEVICES
     var activeLiveCamera by remember { mutableStateOf<Pair<ManagedDevice, String>?>(null) }
+    var activeLiveScreen by remember { mutableStateOf<ManagedDevice?>(null) }
 
     val dispatchWithViewer: (ManagedDevice, CommandType, String, Boolean) -> Unit = { dev, type, payload, enc ->
         onDispatchCommand(dev, type, payload, enc)
-        if (type == CommandType.CAMERA_REQUEST) {
-            val facing = if (payload.equals("FRONT", ignoreCase = true)) "FRONT" else "BACK"
-            activeLiveCamera = dev to facing
+        when (type) {
+            CommandType.CAMERA_REQUEST -> {
+                val facing = if (payload.equals("FRONT", ignoreCase = true)) "FRONT" else "BACK"
+                activeLiveCamera = dev to facing
+            }
+            CommandType.SCREEN_SHARE_REQUEST -> {
+                activeLiveScreen = dev
+            }
+            else -> Unit
         }
     }
 
@@ -351,6 +358,24 @@ fun AdminScaffold(
                     onDispatchCommand(targetDevice, CommandType.CAMERA_STOP, "Stop", true)
                 },
                 onDismiss = { activeLiveCamera = null }
+            )
+        }
+
+        activeLiveScreen?.let { targetDevice ->
+            val allSessions = (sessionsState as? UiState.Success)?.data.orEmpty()
+            val screenSession = allSessions.firstOrNull { it.id == "screen_${targetDevice.id}" }
+                ?: allSessions.firstOrNull { it.deviceId == targetDevice.id && it.kind == "SCREEN" }
+            LiveScreenViewerDialog(
+                targetDevice = targetDevice,
+                ownerUid = ownerUid,
+                session = screenSession,
+                onRequestAgain = {
+                    onDispatchCommand(targetDevice, CommandType.SCREEN_SHARE_REQUEST, "Request live screen share", true)
+                },
+                onStopRemoteScreen = {
+                    onDispatchCommand(targetDevice, CommandType.SCREEN_SHARE_STOP, "Stop", true)
+                },
+                onDismiss = { activeLiveScreen = null }
             )
         }
     }

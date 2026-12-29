@@ -893,6 +893,104 @@ class GuardLinkRepository(
         }
     }
 
+    suspend fun upsertActiveScreenSession(deviceId: String): Result<String> {
+        val sessionId = "screen_$deviceId"
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/sessions/$sessionId"
+        return try {
+            val uid = requireUserId()
+            val ref = userDoc(uid).collection("sessions").document(sessionId)
+            path = ref.path
+            val exists = try { ref.get().await().exists() } catch (_: Exception) { false }
+            if (exists) {
+                ref.update(
+                    mapOf(
+                        "cameraFacing" to "NONE",
+                        "state" to "ACTIVE",
+                        "liveFrame" to "",
+                        "liveFrameSeq" to 0L,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "userId" to uid,
+                        "deviceId" to deviceId.take(128),
+                        "kind" to "SCREEN",
+                        "cameraFacing" to "NONE",
+                        "state" to "ACTIVE",
+                        "sdpOffer" to "safelink-live-v1:kind=SCREEN",
+                        "encryptionTag" to "AES-256-GCM",
+                        "liveFrame" to "",
+                        "liveFrameSeq" to 0L,
+                        "recording" to false,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(sessionId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun publishLiveScreenFrame(
+        deviceId: String,
+        encryptedFrame: String,
+        seq: Long
+    ): Result<Unit> {
+        if (encryptedFrame.length > 690_000) {
+            return Result.failure(IllegalArgumentException("Screen frame too large"))
+        }
+        val sessionId = "screen_$deviceId"
+        return try {
+            val uid = requireUserId()
+            val ref = userDoc(uid).collection("sessions").document(sessionId)
+            ref.update(
+                mapOf(
+                    "state" to "ACTIVE",
+                    "liveFrame" to encryptedFrame,
+                    "liveFrameSeq" to seq,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            try {
+                upsertActiveScreenSession(deviceId)
+                Result.success(Unit)
+            } catch (err: Exception) {
+                Result.failure(err)
+            }
+        }
+    }
+
+    suspend fun stopScreenSessionDoc(deviceId: String): Result<Unit> {
+        val sessionId = "screen_$deviceId"
+        return try {
+            val uid = requireUserId()
+            val ref = userDoc(uid).collection("sessions").document(sessionId)
+            ref.update(
+                mapOf(
+                    "state" to "STOPPED",
+                    "liveFrame" to "",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Result.success(Unit)
+        }
+    }
+
     suspend fun upsertFileTransferSession(
         sessionId: String,
         deviceId: String,

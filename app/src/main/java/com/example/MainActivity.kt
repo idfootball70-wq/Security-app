@@ -131,6 +131,7 @@ private fun AuthenticatedGuardLinkApp(
     val isAdminPinUnlocked by viewModel.isAdminPinUnlocked.collectAsStateWithLifecycle()
     val isAlertSoundPlaying by viewModel.isAlertSoundPlaying.collectAsStateWithLifecycle()
     val remoteCameraRequestFacing by viewModel.remoteCameraRequestFacing.collectAsStateWithLifecycle()
+    val remoteScreenShareRequest by viewModel.remoteScreenShareRequest.collectAsStateWithLifecycle()
     val activeIncomingCommand by viewModel.activeIncomingCommand.collectAsStateWithLifecycle()
 
     val profileState by viewModel.userProfileState.collectAsStateWithLifecycle()
@@ -237,9 +238,12 @@ private fun AuthenticatedGuardLinkApp(
                     isAlertSoundPlaying = isAlertSoundPlaying,
                     isSyncing = isSyncing,
                     remoteCameraRequestFacing = remoteCameraRequestFacing,
+                    remoteScreenShareRequest = remoteScreenShareRequest,
+                    onConsumeScreenShareRequest = { viewModel.consumeRemoteScreenShareRequest() },
                     onSyncTelemetry = { includeLoc -> viewModel.syncCurrentDeviceTelemetry(includeLoc) },
                     onToggleAutoReconnect = { viewModel.toggleAutoReconnect(it) },
                     onToggleMonitoringNotifications = { viewModel.toggleMonitoringNotifications(it) },
+                    onToggleScreenShareAutoAllow = { viewModel.toggleScreenShareAutoAllow(it) },
                     onSaveSharedFolder = { uri, name -> viewModel.saveSharedFolderAccess(uri, name) },
                     onRemoveSharedFolder = { uri -> viewModel.removeSharedFolderAccess(uri) },
                     onRevokeSharedFolder = { viewModel.revokeSharedFolderAccess() },
@@ -250,7 +254,9 @@ private fun AuthenticatedGuardLinkApp(
                     onStartCameraSession = { facing -> viewModel.startCameraSession(context, facing) },
                     onLiveFrame = { facing, bytes, seq -> viewModel.publishLiveFrame(facing, bytes, seq) },
                     onStopCameraSession = { viewModel.stopCameraSession(context) },
-                    onStartScreenShareSession = { viewModel.startScreenShareSession(context) },
+                    onStartScreenShareSession = { resultCode, data ->
+                        viewModel.startScreenShareSession(context, resultCode, data)
+                    },
                     onStopScreenShareSession = { viewModel.stopScreenShareSession(context) },
                     onPhotoCaptured = { name, size, path ->
                         viewModel.shareAuthorizedFile(name, "image/jpeg", size, "/Shared/Camera", path)

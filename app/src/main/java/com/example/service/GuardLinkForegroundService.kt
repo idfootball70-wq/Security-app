@@ -10,12 +10,23 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.app.Activity
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.SystemClock
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -37,6 +48,7 @@ import com.example.data.model.DeviceStatus
 import com.example.data.model.RemoteCommand
 import com.example.data.repository.GuardLinkRepository
 import com.example.device.DeviceTelemetryCollector
+import com.example.device.NetworkMonitor
 import com.example.device.RemoteActionExecutor
 import com.example.device.RemoteFileTransferHelper
 import com.example.device.SafFolderSyncHelper
@@ -86,8 +98,18 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
     private val isUploadingFrame = AtomicBoolean(false)
 
     private var commandListenerJob: Job? = null
+    private var networkListenerJob: Job? = null
     private var listeningForUid: String = ""
+    private var lastServiceAutoSyncMs = 0L
     private var cameraProvider: ProcessCameraProvider? = null
+    private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private var screenThread: HandlerThread? = null
+    private var screenHandler: Handler? = null
+    private val lastScreenFrameMs = AtomicLong(0L)
+    private val screenFrameSeq = AtomicLong(0L)
+    private val isUploadingScreenFrame = AtomicBoolean(false)
     private var activeOwnerUid: String = ""
     private var activeDeviceId: String = ""
     private var activeCameraFacing: String = "BACK"
@@ -95,6 +117,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
 
     private val prefs: AppPreferences by lazy { AppPreferences(applicationContext) }
     private val telemetryCollector: DeviceTelemetryCollector by lazy { DeviceTelemetryCollector(applicationContext) }
+    private val networkMonitor: NetworkMonitor by lazy { NetworkMonitor(applicationContext) }
     private val repository: GuardLinkRepository by lazy {
         val databaseId = getString(R.string.firestore_database_id)
         GuardLinkRepository(FirebaseFirestore.getInstance(databaseId))
@@ -112,8 +135,11 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                 userManuallyStopped = true
                 commandListenerJob?.cancel()
                 commandListenerJob = null
+                networkListenerJob?.cancel()
+                networkListenerJob = null
                 listeningForUid = ""
                 unbindCamera()
+                teardownScreenCapture()
                 val oldDeviceId = activeDeviceId
                 activeDeviceId = ""
                 activeOwnerUid = ""
@@ -123,6 +149,10 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                     serviceScope.launch {
                         try {
                             repository.stopCameraSessionDoc(oldDeviceId)
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            repository.stopScreenSessionDoc(oldDeviceId)
                         } catch (_: Exception) {
                         }
                     }
@@ -150,6 +180,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                         _sessionState.value = ActiveSessionState(running = true, label = label)
                         startWithType(label, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE, MONITOR_CHANNEL_ID)
                         ensureBackgroundCommandListener()
+                        ensureBackgroundNetworkSync()
                     } else {
                         _sessionState.value = ActiveSessionState(running = false)
                         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -182,17 +213,69 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                     bindBackgroundCamera(activeCameraFacing)
                 }
                 ensureBackgroundCommandListener()
+                ensureBackgroundNetworkSync()
             }
             ACTION_START_SCREEN -> {
                 userManuallyStopped = false
                 unbindCamera()
+                teardownScreenCapture()
+
+                val ownerUid = intent.getStringExtra(EXTRA_OWNER_UID).orEmpty()
+                val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty()
+                if (ownerUid.isNotBlank()) activeOwnerUid = ownerUid
+                if (deviceId.isNotBlank()) activeDeviceId = deviceId
+
+                // Android 14+ strictly requires startForeground(MEDIA_PROJECTION) BEFORE getMediaProjection
+                startWithType("SafeLink Screen Sharing Active", ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+
+                val resultCode = intent.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Activity.RESULT_CANCELED)
+                val dataIntent: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(EXTRA_PROJECTION_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(EXTRA_PROJECTION_DATA)
+                }
+
                 _sessionState.value = ActiveSessionState(
                     running = true,
                     label = "Live Screen Sharing Active (Consented)",
-                    screenSharingActive = true
+                    screenSharingActive = true,
+                    frameCount = screenFrameSeq.get()
                 )
-                startWithType("Screen Sharing Active", ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+
+                if (resultCode == Activity.RESULT_OK && dataIntent != null) {
+                    startVirtualScreenCapture(resultCode, dataIntent)
+                }
                 ensureBackgroundCommandListener()
+                ensureBackgroundNetworkSync()
+            }
+            ACTION_STOP_SCREEN -> {
+                teardownScreenCapture()
+                val oldDeviceId = activeDeviceId
+                if (oldDeviceId.isNotBlank()) {
+                    serviceScope.launch {
+                        try {
+                            repository.stopScreenSessionDoc(oldDeviceId)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                serviceScope.launch {
+                    val keepMonitor = prefs.monitoringNotificationsEnabledFlow.first() &&
+                        prefs.operatingModeFlow.first() == DeviceRole.MANAGED.name
+                    if (keepMonitor && !userManuallyStopped) {
+                        val label = "SafeLink Managed Device Active"
+                        _sessionState.value = ActiveSessionState(running = true, label = label)
+                        startWithType(label, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE, MONITOR_CHANNEL_ID)
+                        ensureBackgroundCommandListener()
+                        ensureBackgroundNetworkSync()
+                    } else {
+                        _sessionState.value = ActiveSessionState(running = false)
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
+                }
+                return START_STICKY
             }
             else -> {
                 userManuallyStopped = false
@@ -205,9 +288,50 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                     startWithType(label, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE, MONITOR_CHANNEL_ID)
                 }
                 ensureBackgroundCommandListener()
+                ensureBackgroundNetworkSync()
             }
         }
         return START_STICKY
+    }
+
+    /**
+     * Watches Wi-Fi and Mobile Data connectivity inside the foreground service so
+     * immediately after a reboot (or returning online), telemetry syncs and the
+     * command listener reattaches automatically without opening the app UI.
+     */
+    private fun ensureBackgroundNetworkSync() {
+        if (networkListenerJob?.isActive == true) return
+        networkListenerJob = serviceScope.launch {
+            networkMonitor.observeNetworkStatus()
+                .catch { /* Keep service alive on transient callback errors */ }
+                .collect { status ->
+                    if (!status.connected) return@collect
+                    if (Firebase.auth.currentUser == null) return@collect
+                    val mode = prefs.operatingModeFlow.first()
+                    if (mode != DeviceRole.MANAGED.name) return@collect
+                    val pairing = prefs.persistentPairingFlow.first()
+                    if (!pairing.autoReconnectEnabled) return@collect
+
+                    ensureBackgroundCommandListener()
+
+                    val now = System.currentTimeMillis()
+                    if (now - lastServiceAutoSyncMs < SERVICE_AUTO_SYNC_DEBOUNCE_MS) return@collect
+                    lastServiceAutoSyncMs = now
+
+                    try {
+                        val deviceId = prefs.getOrCreateDeviceId()
+                        val snap = telemetryCollector.collect(includeLocation = false)
+                        repository.upsertCurrentDevice(
+                            deviceId = deviceId,
+                            telemetry = snap,
+                            paired = true,
+                            status = DeviceStatus.ONLINE
+                        )
+                    } catch (_: Exception) {
+                        // Will retry on next connectivity change
+                    }
+                }
+        }
     }
 
     /**
@@ -230,10 +354,27 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
             repository.observeCommands(currentUid)
                 .catch { /* Keep service alive on transient network errors */ }
                 .collect { commands ->
-                    val nextPending = commands.firstOrNull { cmd ->
+                    val pendingList = commands.filter { cmd ->
                         cmd.targetDeviceId == deviceId &&
                             (cmd.status == "PENDING" || cmd.status == "AWAITING_CONSENT") &&
                             !isCommandClaimed(cmd.id)
+                    }
+                    // MediaProjection requires an Activity system prompt when not already live;
+                    // notify once without blocking subsequent commands.
+                    pendingList
+                        .filter { it.type == CommandType.SCREEN_SHARE_REQUEST.name && !_sessionState.value.screenSharingActive }
+                        .forEach { screenReq ->
+                            if (notifiedScreenRequestIds.add(screenReq.id)) {
+                                RemoteActionExecutor.showRemoteNotification(
+                                    applicationContext,
+                                    "Screen Share Requested",
+                                    "Tap to open SafeLink and approve Android screen capture."
+                                )
+                            }
+                        }
+
+                    val nextPending = pendingList.firstOrNull { cmd ->
+                        !(cmd.type == CommandType.SCREEN_SHARE_REQUEST.name && !_sessionState.value.screenSharingActive)
                     } ?: return@collect
 
                     val trusted = prefs.trustedCommandTypesFlow.first()
@@ -376,12 +517,36 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                 }
                 "Camera stream stopped"
             }
+            CommandType.SCREEN_SHARE_REQUEST -> {
+                if (_sessionState.value.screenSharingActive) {
+                    "Screen sharing is already live"
+                } else {
+                    RemoteActionExecutor.showRemoteNotification(
+                        applicationContext,
+                        "Screen Share Requested",
+                        "Open SafeLink to start Android screen capture."
+                    )
+                    "Open SafeLink to accept Android screen capture prompt"
+                }
+            }
             CommandType.SCREEN_SHARE_STOP -> {
+                teardownScreenCapture()
+                repository.stopScreenSessionDoc(deviceId)
                 repository.updateDeviceFlags(
                     deviceId = deviceId,
                     deviceName = Build.MODEL,
                     updates = mapOf("screenSharingActive" to false)
                 )
+                val keepMonitor = prefs.monitoringNotificationsEnabledFlow.first()
+                if (keepMonitor) {
+                    val label = "SafeLink Managed Device Active"
+                    _sessionState.value = ActiveSessionState(running = true, label = label)
+                    startWithType(label, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE, MONITOR_CHANNEL_ID)
+                } else {
+                    _sessionState.value = ActiveSessionState(running = false)
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
                 "Screen share stopped"
             }
             CommandType.DISCONNECT -> {
@@ -569,6 +734,207 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
         return out.toByteArray()
     }
 
+    private fun startVirtualScreenCapture(resultCode: Int, dataIntent: Intent) {
+        try {
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            val projection = mpm.getMediaProjection(resultCode, dataIntent) ?: return
+            mediaProjection = projection
+
+            val thread = HandlerThread("SafeLinkScreenCapture").apply { start() }
+            screenThread = thread
+            val handler = Handler(thread.looper)
+            screenHandler = handler
+
+            projection.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    serviceScope.launch {
+                        teardownScreenCapture()
+                        val devId = activeDeviceId
+                        if (devId.isNotBlank()) {
+                            try {
+                                repository.stopScreenSessionDoc(devId)
+                                repository.updateDeviceFlags(
+                                    deviceId = devId,
+                                    deviceName = Build.MODEL,
+                                    updates = mapOf("screenSharingActive" to false)
+                                )
+                            } catch (_: Exception) {
+                            }
+                        }
+                        val keepMonitor = prefs.monitoringNotificationsEnabledFlow.first() &&
+                            prefs.operatingModeFlow.first() == DeviceRole.MANAGED.name
+                        if (keepMonitor && !userManuallyStopped) {
+                            val label = "SafeLink Managed Device Active"
+                            _sessionState.value = ActiveSessionState(running = true, label = label)
+                            startWithType(label, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE, MONITOR_CHANNEL_ID)
+                        } else {
+                            _sessionState.value = ActiveSessionState(running = false)
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                            stopSelf()
+                        }
+                    }
+                }
+            }, handler)
+
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val realWidth: Int
+            val realHeight: Int
+            val densityDpi: Int
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds = wm.maximumWindowMetrics.bounds
+                realWidth = bounds.width().coerceAtLeast(360)
+                realHeight = bounds.height().coerceAtLeast(640)
+                densityDpi = resources.configuration.densityDpi
+            } else {
+                val metrics = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getRealMetrics(metrics)
+                realWidth = metrics.widthPixels.coerceAtLeast(360)
+                realHeight = metrics.heightPixels.coerceAtLeast(640)
+                densityDpi = metrics.densityDpi
+            }
+
+            val maxDim = maxOf(realWidth, realHeight)
+            val scale = if (maxDim > SCREEN_MAX_DIMENSION) SCREEN_MAX_DIMENSION.toFloat() / maxDim else 1f
+            val capW = ((realWidth * scale).toInt() and 1.inv()).coerceAtLeast(240)
+            val capH = ((realHeight * scale).toInt() and 1.inv()).coerceAtLeast(240)
+
+            val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
+            imageReader = reader
+            reader.setOnImageAvailableListener({ ir ->
+                processScreenImage(ir)
+            }, handler)
+
+            virtualDisplay = projection.createVirtualDisplay(
+                "SafeLinkScreenShare",
+                capW,
+                capH,
+                densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                handler
+            )
+
+            if (activeDeviceId.isNotBlank()) {
+                serviceScope.launch {
+                    try {
+                        repository.upsertActiveScreenSession(activeDeviceId)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            teardownScreenCapture()
+        }
+    }
+
+    private fun processScreenImage(reader: ImageReader) {
+        val image = try {
+            reader.acquireLatestImage()
+        } catch (_: Exception) {
+            null
+        } ?: return
+
+        try {
+            val now = System.currentTimeMillis()
+            val prev = lastScreenFrameMs.get()
+            if (now - prev >= SCREEN_FRAME_INTERVAL_MS && lastScreenFrameMs.compareAndSet(prev, now)) {
+                val ownerUid = activeOwnerUid
+                val deviceId = activeDeviceId
+                if (ownerUid.isBlank() || deviceId.isBlank()) return
+                if (!isUploadingScreenFrame.compareAndSet(false, true)) return
+
+                val plane = image.planes.firstOrNull()
+                if (plane == null) {
+                    isUploadingScreenFrame.set(false)
+                    return
+                }
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * image.width
+                val padded = Bitmap.createBitmap(
+                    image.width + if (pixelStride > 0) rowPadding / pixelStride else 0,
+                    image.height,
+                    Bitmap.Config.ARGB_8888
+                )
+                padded.copyPixelsFromBuffer(buffer)
+                val finalBmp = if (rowPadding > 0) {
+                    val cropped = Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
+                    padded.recycle()
+                    cropped
+                } else {
+                    padded
+                }
+
+                val out = ByteArrayOutputStream()
+                finalBmp.compress(Bitmap.CompressFormat.JPEG, SCREEN_JPEG_QUALITY, out)
+                var jpeg = out.toByteArray()
+                if (jpeg.size > MAX_SCREEN_JPEG_BYTES) {
+                    out.reset()
+                    finalBmp.compress(Bitmap.CompressFormat.JPEG, 42, out)
+                    jpeg = out.toByteArray()
+                }
+                finalBmp.recycle()
+
+                if (jpeg.size > MAX_SCREEN_JPEG_BYTES) {
+                    isUploadingScreenFrame.set(false)
+                    return
+                }
+
+                val seq = screenFrameSeq.incrementAndGet()
+                serviceScope.launch {
+                    try {
+                        val packed = withContext(Dispatchers.Default) {
+                            CryptoManager.encryptBytesToPacked(jpeg, ownerUid)
+                        }
+                        repository.publishLiveScreenFrame(deviceId, packed, seq)
+                        _sessionState.value = _sessionState.value.copy(
+                            screenSharingActive = true,
+                            frameCount = seq
+                        )
+                    } catch (_: Exception) {
+                    } finally {
+                        isUploadingScreenFrame.set(false)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            isUploadingScreenFrame.set(false)
+        } finally {
+            try {
+                image.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun teardownScreenCapture() {
+        try {
+            virtualDisplay?.release()
+        } catch (_: Exception) {
+        }
+        virtualDisplay = null
+        try {
+            imageReader?.close()
+        } catch (_: Exception) {
+        }
+        imageReader = null
+        try {
+            mediaProjection?.stop()
+        } catch (_: Exception) {
+        }
+        mediaProjection = null
+        try {
+            screenThread?.quitSafely()
+        } catch (_: Exception) {
+        }
+        screenThread = null
+        screenHandler = null
+        isUploadingScreenFrame.set(false)
+    }
+
     private fun unbindCamera() {
         try {
             cameraProvider?.unbindAll()
@@ -671,7 +1037,9 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
 
     override fun onDestroy() {
         commandListenerJob?.cancel()
+        networkListenerJob?.cancel()
         unbindCamera()
+        teardownScreenCapture()
         analysisExecutor.shutdownNow()
         serviceScope.cancel()
         lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
@@ -687,18 +1055,28 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
         const val ACTION_START_CAMERA = "com.example.guardlink.START_CAMERA"
         const val ACTION_STOP_CAMERA = "com.example.guardlink.STOP_CAMERA"
         const val ACTION_START_SCREEN = "com.example.guardlink.START_SCREEN"
+        const val ACTION_STOP_SCREEN = "com.example.guardlink.STOP_SCREEN"
         const val ACTION_STOP = "com.example.guardlink.STOP"
         const val EXTRA_LABEL = "extra_label"
         const val EXTRA_OWNER_UID = "extra_owner_uid"
         const val EXTRA_DEVICE_ID = "extra_device_id"
         const val EXTRA_CAMERA_FACING = "extra_camera_facing"
+        const val EXTRA_PROJECTION_RESULT_CODE = "extra_projection_result_code"
+        const val EXTRA_PROJECTION_DATA = "extra_projection_data"
 
         private const val LIVE_FRAME_INTERVAL_MS = 650L
         private const val LIVE_MAX_DIMENSION = 480
         private const val LIVE_JPEG_QUALITY = 52
         private const val MAX_JPEG_BYTES = 125_000
 
+        private const val SCREEN_FRAME_INTERVAL_MS = 900L
+        private const val SCREEN_MAX_DIMENSION = 720
+        private const val SCREEN_JPEG_QUALITY = 60
+        private const val MAX_SCREEN_JPEG_BYTES = 260_000
+        private const val SERVICE_AUTO_SYNC_DEBOUNCE_MS = 15_000L
+
         private val claimedCommandIds = ConcurrentHashMap.newKeySet<String>()
+        private val notifiedScreenRequestIds = ConcurrentHashMap.newKeySet<String>()
 
         fun isCommandClaimed(id: String): Boolean = id in claimedCommandIds
 
@@ -757,9 +1135,19 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
             }
         }
 
-        fun startScreenIndicator(context: Context) {
+        fun startScreenCapture(
+            context: Context,
+            resultCode: Int,
+            data: Intent,
+            ownerUid: String,
+            deviceId: String
+        ) {
             val intent = Intent(context, GuardLinkForegroundService::class.java).apply {
                 action = ACTION_START_SCREEN
+                putExtra(EXTRA_PROJECTION_RESULT_CODE, resultCode)
+                putExtra(EXTRA_PROJECTION_DATA, data)
+                putExtra(EXTRA_OWNER_UID, ownerUid)
+                putExtra(EXTRA_DEVICE_ID, deviceId)
             }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -767,6 +1155,16 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                 } else {
                     context.startService(intent)
                 }
+            } catch (_: Exception) {
+            }
+        }
+
+        fun stopScreenCapture(context: Context) {
+            val intent = Intent(context, GuardLinkForegroundService::class.java).apply {
+                action = ACTION_STOP_SCREEN
+            }
+            try {
+                context.startService(intent)
             } catch (_: Exception) {
             }
         }

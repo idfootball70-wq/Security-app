@@ -121,9 +121,12 @@ fun ManagedDeviceScreen(
     isAlertSoundPlaying: Boolean,
     isSyncing: Boolean,
     remoteCameraRequestFacing: String?,
+    remoteScreenShareRequest: Boolean,
+    onConsumeScreenShareRequest: () -> Unit,
     onSyncTelemetry: (includeLocation: Boolean) -> Unit,
     onToggleAutoReconnect: (Boolean) -> Unit,
     onToggleMonitoringNotifications: (Boolean) -> Unit,
+    onToggleScreenShareAutoAllow: (Boolean) -> Unit,
     onSaveSharedFolder: (uri: String, displayName: String) -> Unit,
     onRemoveSharedFolder: (uri: String) -> Unit,
     onRevokeSharedFolder: () -> Unit,
@@ -134,7 +137,7 @@ fun ManagedDeviceScreen(
     onStartCameraSession: (facing: String) -> Unit,
     onLiveFrame: (facing: String, jpegBytes: ByteArray, seq: Long) -> Unit,
     onStopCameraSession: () -> Unit,
-    onStartScreenShareSession: () -> Unit,
+    onStartScreenShareSession: (resultCode: Int, data: Intent) -> Unit,
     onStopScreenShareSession: () -> Unit,
     onPhotoCaptured: (name: String, sizeBytes: Long, path: String) -> Unit,
     onStopAlertSound: () -> Unit,
@@ -229,8 +232,22 @@ fun ManagedDeviceScreen(
     val mediaProjectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            onStartScreenShareSession()
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            onStartScreenShareSession(result.resultCode, data)
+        }
+    }
+
+    LaunchedEffect(remoteScreenShareRequest) {
+        if (remoteScreenShareRequest) {
+            onConsumeScreenShareRequest()
+            if (!sessionState.screenSharingActive) {
+                try {
+                    val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                    mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
@@ -710,6 +727,14 @@ fun ManagedDeviceScreen(
                                 }
                             },
                             switchModifier = Modifier.testTag("monitoring_notifications_switch")
+                        )
+                        ConsentToggleRow(
+                            icon = Icons.Rounded.ScreenShare,
+                            title = "Allow Screen Share Requests",
+                            subtitle = "Save SafeLink permission once so Admin requests skip the app dialog. Android still shows its own capture confirmation when starting a new session.",
+                            checked = CommandType.SCREEN_SHARE_REQUEST.name in trustedCommandTypes,
+                            onCheckedChange = onToggleScreenShareAutoAllow,
+                            switchModifier = Modifier.testTag("screen_share_auto_allow_switch")
                         )
                         Column(
                             modifier = Modifier.fillMaxWidth(),

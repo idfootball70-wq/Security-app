@@ -80,6 +80,9 @@ class GuardLinkViewModel(
     private val _remoteCameraRequestFacing = MutableStateFlow<String?>(null)
     val remoteCameraRequestFacing: StateFlow<String?> = _remoteCameraRequestFacing.asStateFlow()
 
+    private val _remoteScreenShareRequest = MutableStateFlow(false)
+    val remoteScreenShareRequest: StateFlow<Boolean> = _remoteScreenShareRequest.asStateFlow()
+
     private val handledCommandIds = mutableSetOf<String>()
     private val isUploadingFrame = AtomicBoolean(false)
     private var lastAutoSyncAtMs = 0L
@@ -246,10 +249,12 @@ class GuardLinkViewModel(
                 val deviceId = _localDeviceId.value
                 val hadCamera = _remoteCameraRequestFacing.value != null
                 _remoteCameraRequestFacing.value = null
+                _remoteScreenShareRequest.value = false
                 if (deviceId.isNotBlank()) {
                     if (hadCamera) {
                         repository.stopCameraSessionDoc(deviceId)
                     }
+                    repository.stopScreenSessionDoc(deviceId)
                     repository.updateDeviceFlags(
                         deviceId = deviceId,
                         deviceName = android.os.Build.MODEL,
@@ -601,13 +606,35 @@ class GuardLinkViewModel(
                     )
                     "Camera stream stopped"
                 }
+                CommandType.SCREEN_SHARE_REQUEST -> {
+                    val alreadyLive = GuardLinkForegroundService.sessionState.value.screenSharingActive
+                    val myId = _localDeviceId.value
+                    if (myId.isNotBlank()) {
+                        repository.updateDeviceFlags(
+                            deviceId = myId,
+                            deviceName = android.os.Build.MODEL,
+                            updates = mapOf("screenConsent" to true)
+                        )
+                    }
+                    if (alreadyLive) {
+                        "Screen sharing is already live"
+                    } else {
+                        _remoteScreenShareRequest.value = true
+                        "Approved — accepting Android screen capture prompt"
+                    }
+                }
                 CommandType.SCREEN_SHARE_STOP -> {
-                    GuardLinkForegroundService.stop(context)
-                    repository.updateDeviceFlags(
-                        deviceId = _localDeviceId.value,
-                        deviceName = android.os.Build.MODEL,
-                        updates = mapOf("screenSharingActive" to false)
-                    )
+                    _remoteScreenShareRequest.value = false
+                    GuardLinkForegroundService.stopScreenCapture(context)
+                    val myId = _localDeviceId.value
+                    if (myId.isNotBlank()) {
+                        repository.stopScreenSessionDoc(myId)
+                        repository.updateDeviceFlags(
+                            deviceId = myId,
+                            deviceName = android.os.Build.MODEL,
+                            updates = mapOf("screenSharingActive" to false)
+                        )
+                    }
                     "Screen share stopped"
                 }
                 CommandType.FILE_LIST_REQUEST -> {
@@ -634,6 +661,24 @@ class GuardLinkViewModel(
                 else -> message
             }
             _events.tryEmit(toast)
+        }
+    }
+
+    fun consumeRemoteScreenShareRequest() {
+        _remoteScreenShareRequest.value = false
+    }
+
+    fun toggleScreenShareAutoAllow(enabled: Boolean) {
+        viewModelScope.launch {
+            if (enabled) {
+                prefs.trustCommandType(CommandType.SCREEN_SHARE_REQUEST.name)
+                updateConsentFlag("screenConsent", true)
+                _events.tryEmit("Screen Share auto-allow enabled (Android still asks OS confirmation when starting a new capture)")
+            } else {
+                prefs.revokeTrustedCommandType(CommandType.SCREEN_SHARE_REQUEST.name)
+                updateConsentFlag("screenConsent", false)
+                _events.tryEmit("Screen Share auto-allow turned OFF")
+            }
         }
     }
 
@@ -871,27 +916,36 @@ class GuardLinkViewModel(
         }
     }
 
-    fun startScreenShareSession(context: Context) {
+    fun startScreenShareSession(context: Context, resultCode: Int, data: android.content.Intent) {
         viewModelScope.launch {
             val deviceId = _localDeviceId.value.ifBlank { return@launch }
-            GuardLinkForegroundService.startScreenIndicator(context)
-            repository.createSession(deviceId, "SCREEN", "NONE", "ACTIVE")
+            _remoteScreenShareRequest.value = false
+            GuardLinkForegroundService.startScreenCapture(
+                context = context,
+                resultCode = resultCode,
+                data = data,
+                ownerUid = currentUserId,
+                deviceId = deviceId
+            )
+            repository.upsertActiveScreenSession(deviceId)
             repository.updateDeviceFlags(
                 deviceId = deviceId,
                 deviceName = android.os.Build.MODEL,
                 updates = mapOf("screenSharingActive" to true, "screenConsent" to true),
                 auditAction = "SCREEN_SHARE_STARTED",
-                auditDetails = "Consented MediaProjection screen sharing started with visible notification",
+                auditDetails = "Consented MediaProjection live screen sharing started with visible notification",
                 severity = "WARNING"
             )
-            _events.tryEmit("Screen sharing active — tap notification Stop anytime")
+            _events.tryEmit("Screen sharing live — tap notification Stop anytime")
         }
     }
 
     fun stopScreenShareSession(context: Context) {
         viewModelScope.launch {
+            _remoteScreenShareRequest.value = false
             val deviceId = _localDeviceId.value.ifBlank { return@launch }
-            GuardLinkForegroundService.stop(context)
+            GuardLinkForegroundService.stopScreenCapture(context)
+            repository.stopScreenSessionDoc(deviceId)
             repository.updateDeviceFlags(
                 deviceId = deviceId,
                 deviceName = android.os.Build.MODEL,
