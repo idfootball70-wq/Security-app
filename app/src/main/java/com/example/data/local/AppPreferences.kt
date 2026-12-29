@@ -40,6 +40,7 @@ class AppPreferences(private val context: Context) {
     private val keyMonitoringNotifications = booleanPreferencesKey("monitoring_notifications_enabled")
     private val keySharedFolderUri = stringPreferencesKey("shared_folder_uri")
     private val keySharedFolderName = stringPreferencesKey("shared_folder_name")
+    private val keySharedFolderEntries = stringSetPreferencesKey("shared_folder_entries")
 
     val darkThemeFlow: Flow<Boolean> = context.guardLinkDataStore.data.map { prefs ->
         prefs[keyDarkTheme] ?: true
@@ -67,10 +68,12 @@ class AppPreferences(private val context: Context) {
     }
 
     val sharedFolderFlow: Flow<SharedFolderAccess> = context.guardLinkDataStore.data.map { prefs ->
-        SharedFolderAccess(
-            uri = prefs[keySharedFolderUri].orEmpty(),
-            displayName = prefs[keySharedFolderName].orEmpty()
-        )
+        val multi = decodeFolders(prefs[keySharedFolderEntries], prefs[keySharedFolderUri], prefs[keySharedFolderName])
+        multi.firstOrNull() ?: SharedFolderAccess()
+    }
+
+    val sharedFoldersFlow: Flow<List<SharedFolderAccess>> = context.guardLinkDataStore.data.map { prefs ->
+        decodeFolders(prefs[keySharedFolderEntries], prefs[keySharedFolderUri], prefs[keySharedFolderName])
     }
 
     suspend fun getOrCreateDeviceId(): String {
@@ -149,16 +152,64 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun saveSharedFolder(uri: String, displayName: String) {
+        addSharedFolder(uri, displayName)
+    }
+
+    suspend fun addSharedFolder(uri: String, displayName: String) {
+        val cleanName = displayName.replace("\t", " ").trim().ifBlank { "Folder" }
+        val cleanUri = uri.trim()
+        if (cleanUri.isBlank()) return
         context.guardLinkDataStore.edit { prefs ->
-            prefs[keySharedFolderUri] = uri
-            prefs[keySharedFolderName] = displayName
+            val current = decodeFolders(prefs[keySharedFolderEntries], prefs[keySharedFolderUri], prefs[keySharedFolderName])
+                .filterNot { it.uri == cleanUri }
+            val updated = (current + SharedFolderAccess(uri = cleanUri, displayName = cleanName))
+                .map { "${it.displayName}\t${it.uri}" }
+                .toSet()
+            prefs[keySharedFolderEntries] = updated
+            prefs[keySharedFolderUri] = cleanUri
+            prefs[keySharedFolderName] = cleanName
+        }
+    }
+
+    suspend fun removeSharedFolder(uri: String) {
+        context.guardLinkDataStore.edit { prefs ->
+            val remaining = decodeFolders(prefs[keySharedFolderEntries], prefs[keySharedFolderUri], prefs[keySharedFolderName])
+                .filterNot { it.uri == uri }
+            prefs[keySharedFolderEntries] = remaining.map { "${it.displayName}\t${it.uri}" }.toSet()
+            val first = remaining.firstOrNull()
+            if (first != null) {
+                prefs[keySharedFolderUri] = first.uri
+                prefs[keySharedFolderName] = first.displayName
+            } else {
+                prefs.remove(keySharedFolderUri)
+                prefs.remove(keySharedFolderName)
+            }
         }
     }
 
     suspend fun clearSharedFolder() {
         context.guardLinkDataStore.edit { prefs ->
+            prefs.remove(keySharedFolderEntries)
             prefs.remove(keySharedFolderUri)
             prefs.remove(keySharedFolderName)
         }
+    }
+
+    private fun decodeFolders(
+        entries: Set<String>?,
+        legacyUri: String?,
+        legacyName: String?
+    ): List<SharedFolderAccess> {
+        val result = mutableListOf<SharedFolderAccess>()
+        entries.orEmpty().forEach { raw ->
+            val parts = raw.split("\t", limit = 2)
+            if (parts.size == 2 && parts[1].isNotBlank()) {
+                result.add(SharedFolderAccess(uri = parts[1], displayName = parts[0].ifBlank { "Folder" }))
+            }
+        }
+        if (!legacyUri.isNullOrBlank() && result.none { it.uri == legacyUri }) {
+            result.add(SharedFolderAccess(uri = legacyUri, displayName = legacyName.orEmpty().ifBlank { "Folder" }))
+        }
+        return result.sortedBy { it.displayName.lowercase() }
     }
 }

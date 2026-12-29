@@ -283,7 +283,11 @@ fun SharedFilesScreen(
                         isFolder = isFolder,
                         onOpenFolder = {
                             if (isFolder && selectedDevice != null && item.localUri.isNotBlank()) {
-                                val nextPath = "${item.folderPath.trimEnd('/')}/${item.name}"
+                                val nextPath = if (item.folderPath == "/All Allowed Folders") {
+                                    "/${item.name}"
+                                } else {
+                                    "${item.folderPath.trimEnd('/')}/${item.name}"
+                                }
                                 onRequestFolderList(selectedDevice, "SUB|$nextPath|${item.localUri}")
                             }
                         }

@@ -58,6 +58,7 @@
             android:name=".service.GuardLinkForegroundService"
             android:enabled="true"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="connectedDevice|camera|mediaProjection" />
 
         <!-- Optional user-enabled Accessibility Service for consented remote touch assistance -->

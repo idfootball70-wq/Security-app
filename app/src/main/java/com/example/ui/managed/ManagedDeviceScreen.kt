@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -68,6 +70,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -83,6 +86,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.PersistentPairingState
 import com.example.data.local.SharedFolderAccess
@@ -108,7 +114,7 @@ fun ManagedDeviceScreen(
     liveNetworkStatus: LiveNetworkStatus,
     trustedCommandTypes: Set<String>,
     monitoringNotificationsEnabled: Boolean,
-    sharedFolder: SharedFolderAccess,
+    sharedFolders: List<SharedFolderAccess>,
     localDeviceId: String,
     devicesState: UiState<List<ManagedDevice>>,
     snackbarHostState: SnackbarHostState,
@@ -119,6 +125,7 @@ fun ManagedDeviceScreen(
     onToggleAutoReconnect: (Boolean) -> Unit,
     onToggleMonitoringNotifications: (Boolean) -> Unit,
     onSaveSharedFolder: (uri: String, displayName: String) -> Unit,
+    onRemoveSharedFolder: (uri: String) -> Unit,
     onRevokeSharedFolder: () -> Unit,
     onRevokeTrustedCommand: (String) -> Unit,
     onClearAllTrustedCommands: () -> Unit,
@@ -136,9 +143,36 @@ fun ManagedDeviceScreen(
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val sessionState by GuardLinkForegroundService.sessionState.collectAsStateWithLifecycle()
     val devices = (devicesState as? UiState.Success)?.data.orEmpty()
     val selfDevice = devices.firstOrNull { it.id == localDeviceId }
+
+    var isBatteryUnrestricted by remember {
+        mutableStateOf(
+            try {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                pm.isIgnoringBatteryOptimizations(context.packageName)
+            } catch (_: Exception) {
+                false
+            }
+        )
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isBatteryUnrestricted = try {
+                    val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                    pm.isIgnoringBatteryOptimizations(context.packageName)
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var pairingCode by remember { mutableStateOf("") }
     var showCameraPreview by remember { mutableStateOf(false) }
@@ -463,20 +497,56 @@ fun ManagedDeviceScreen(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    val appInfoIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                                         data = Uri.fromParts("package", context.packageName, null)
                                     }
                                     try {
-                                        context.startActivity(intent)
+                                        context.startActivity(appInfoIntent)
                                     } catch (_: Exception) {
                                     }
                                 },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f).testTag("app_battery_settings_button")
                             ) {
                                 Icon(Icons.Rounded.Settings, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Battery Info")
+                                Text("App Info", maxLines = 1, softWrap = false)
                             }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val batteryListIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                val fallbackAppInfo = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.fromParts("package", context.packageName, null)
+                                }
+                                try {
+                                    context.startActivity(batteryListIntent)
+                                } catch (_: Exception) {
+                                    try {
+                                        context.startActivity(fallbackAppInfo)
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("battery_unrestricted_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.BatteryChargingFull,
+                                contentDescription = "Unrestricted battery",
+                                tint = if (isBatteryUnrestricted) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (isBatteryUnrestricted) {
+                                    "Battery: Unrestricted Active"
+                                } else {
+                                    "Open Battery Unrestricted Option"
+                                },
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }
@@ -634,49 +704,68 @@ fun ManagedDeviceScreen(
                             },
                             switchModifier = Modifier.testTag("monitoring_notifications_switch")
                         )
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.FolderOpen, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Remote File Manager Folder", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    text = if (sharedFolder.isGranted) {
-                                        "Allowed once: /${sharedFolder.displayName} (permanent)"
-                                    } else {
-                                        "Allow one folder once so Admin can browse without asking again."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (sharedFolder.isGranted) {
-                                TextButton(
-                                    onClick = onRevokeSharedFolder,
-                                    modifier = Modifier.testTag("revoke_shared_folder_button")
-                                ) {
-                                    Text("Revoke", color = MaterialTheme.colorScheme.error, maxLines = 1)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Remote File Manager Folders", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = if (sharedFolders.isNotEmpty()) {
+                                            "${sharedFolders.size} folder(s) allowed permanently — Admin can browse anytime."
+                                        } else {
+                                            "Add folders once (Download, DCIM, Documents, etc.) so Admin can browse without asking again."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                            } else {
+                            }
+                            if (sharedFolders.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    sharedFolders.forEach { folder ->
+                                        InputChip(
+                                            selected = true,
+                                            onClick = { onRemoveSharedFolder(folder.uri) },
+                                            label = { Text("/${folder.displayName}", maxLines = 1) },
+                                            trailingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Remove /${folder.displayName}",
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 OutlinedButton(
                                     onClick = { folderPickerLauncher.launch(null) },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.testTag("allow_shared_folder_button")
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.weight(1f).testTag("allow_shared_folder_button")
                                 ) {
-                                    Text("Allow", maxLines = 1, softWrap = false)
+                                    Icon(Icons.Rounded.FolderOpen, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (sharedFolders.isEmpty()) "Allow Folder" else "Add Folder", maxLines = 1, softWrap = false)
                                 }
-                            }
-                        }
-                        if (sharedFolder.isGranted) {
-                            OutlinedButton(
-                                onClick = { folderPickerLauncher.launch(null) },
-                                modifier = Modifier.fillMaxWidth().testTag("change_shared_folder_button")
-                            ) {
-                                Icon(Icons.Rounded.FolderOpen, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Change Allowed Folder", maxLines = 1, softWrap = false)
+                                if (sharedFolders.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = onRevokeSharedFolder,
+                                        modifier = Modifier.testTag("revoke_shared_folder_button")
+                                    ) {
+                                        Text("Clear All", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+                                    }
+                                }
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {

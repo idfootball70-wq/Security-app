@@ -124,7 +124,7 @@ private fun AuthenticatedGuardLinkApp(
     val liveNetworkStatus by viewModel.networkStatus.collectAsStateWithLifecycle()
     val trustedCommandTypes by viewModel.trustedCommandTypes.collectAsStateWithLifecycle()
     val monitoringNotificationsEnabled by viewModel.monitoringNotificationsEnabled.collectAsStateWithLifecycle()
-    val sharedFolder by viewModel.sharedFolder.collectAsStateWithLifecycle()
+    val sharedFolders by viewModel.sharedFolders.collectAsStateWithLifecycle()
     val selectedMode by viewModel.selectedMode.collectAsStateWithLifecycle()
     val localDeviceId by viewModel.localDeviceId.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
@@ -227,7 +227,7 @@ private fun AuthenticatedGuardLinkApp(
                     liveNetworkStatus = liveNetworkStatus,
                     trustedCommandTypes = trustedCommandTypes,
                     monitoringNotificationsEnabled = monitoringNotificationsEnabled,
-                    sharedFolder = sharedFolder,
+                    sharedFolders = sharedFolders,
                     localDeviceId = localDeviceId,
                     devicesState = devicesState,
                     snackbarHostState = snackbarHostState,
@@ -238,6 +238,7 @@ private fun AuthenticatedGuardLinkApp(
                     onToggleAutoReconnect = { viewModel.toggleAutoReconnect(it) },
                     onToggleMonitoringNotifications = { viewModel.toggleMonitoringNotifications(it) },
                     onSaveSharedFolder = { uri, name -> viewModel.saveSharedFolderAccess(uri, name) },
+                    onRemoveSharedFolder = { uri -> viewModel.removeSharedFolderAccess(uri) },
                     onRevokeSharedFolder = { viewModel.revokeSharedFolderAccess() },
                     onRevokeTrustedCommand = { viewModel.revokeTrustedCommandType(it) },
                     onClearAllTrustedCommands = { viewModel.clearAllTrustedCommandTypes() },
