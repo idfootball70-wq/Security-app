@@ -62,7 +62,7 @@ fun AdminPinLockDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Enter your GuardLink Admin PIN to unlock remote device controls.",
+                    text = "Enter your SafeLink Admin PIN to unlock remote device controls.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -155,7 +155,7 @@ fun IncomingCommandConsentDialog(
                     }
                 }
                 Text(
-                    text = "GuardLink never runs hidden actions. Approve only if you expect this request.",
+                    text = "SafeLink never runs hidden actions. Approve only if you expect this request.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -194,7 +194,7 @@ fun CreatePairingDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Generate a 6-character pairing code. Enter it on your other Android mobile running GuardLink in Managed Device mode.",
+                    text = "Generate a 6-character pairing code. Enter it on your other Android mobile running SafeLink in Managed Device mode.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

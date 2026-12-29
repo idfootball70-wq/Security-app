@@ -411,7 +411,7 @@ class GuardLinkViewModel(
                     if (ok) "Alert sound triggered" else "Could not play sound"
                 }
                 CommandType.NOTIFICATION -> {
-                    RemoteActionExecutor.showRemoteNotification(context, "GuardLink Admin Alert", payload.ifBlank { "Ping from Admin Panel" })
+                    RemoteActionExecutor.showRemoteNotification(context, "SafeLink Admin Alert", payload.ifBlank { "Ping from Admin Panel" })
                     "Notification displayed"
                 }
                 CommandType.TEXT_TRANSFER -> {

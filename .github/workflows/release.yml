@@ -150,10 +150,10 @@ jobs:
         run: |
           mkdir -p release-artifacts
           if [ "$SIGN_MODE" = "release" ]; then
-            cp app/build/outputs/apk/release/*.apk release-artifacts/GuardLink-release.apk
-            cp app/build/outputs/bundle/release/*.aab release-artifacts/GuardLink-release.aab
+            cp app/build/outputs/apk/release/*.apk release-artifacts/SafeLink-release.apk
+            cp app/build/outputs/bundle/release/*.aab release-artifacts/SafeLink-release.aab
           else
-            cp app/build/outputs/apk/debug/*.apk release-artifacts/GuardLink-debug.apk
+            cp app/build/outputs/apk/debug/*.apk release-artifacts/SafeLink-debug.apk
           fi
           echo "notes=${SIGN_NOTE}" >> "$GITHUB_OUTPUT"
 
@@ -169,7 +169,7 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: guardlink-${{ steps.meta.outputs.tag }}
+          name: safelink-${{ steps.meta.outputs.tag }}
           path: release-artifacts/*
           retention-days: 30
 
@@ -177,7 +177,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: "GuardLink ${{ steps.meta.outputs.tag }}"
+          name: "SafeLink ${{ steps.meta.outputs.tag }}"
           body: |
             ${{ steps.meta.outputs.notes }}
 

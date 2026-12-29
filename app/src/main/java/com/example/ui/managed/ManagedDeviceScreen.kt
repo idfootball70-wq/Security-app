@@ -120,7 +120,7 @@ fun ManagedDeviceScreen(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
-        GuardLinkForegroundService.startMonitor(context, "GuardLink Managed Device Active")
+        GuardLinkForegroundService.startMonitor(context, "SafeLink Managed Device Active")
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
@@ -300,7 +300,7 @@ fun ManagedDeviceScreen(
                                     ) {
                                         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                     } else {
-                                        GuardLinkForegroundService.startMonitor(context, "GuardLink Managed Device Active")
+                                        GuardLinkForegroundService.startMonitor(context, "SafeLink Managed Device Active")
                                     }
                                 },
                                 enabled = !isSyncing,

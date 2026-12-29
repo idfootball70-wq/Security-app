@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "GuardLink"
+rootProject.name = "SafeLink"
 
 include(":app")

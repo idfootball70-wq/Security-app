@@ -56,7 +56,7 @@ class GuardLinkForegroundService : Service() {
                 startWithType("Screen Sharing Active", ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             }
             else -> {
-                val label = intent?.getStringExtra(EXTRA_LABEL) ?: "GuardLink Monitoring Active"
+                val label = intent?.getStringExtra(EXTRA_LABEL) ?: "SafeLink Monitoring Active"
                 _sessionState.value = ActiveSessionState(
                     running = true,
                     label = label
@@ -117,7 +117,7 @@ class GuardLinkForegroundService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(statusText)
-            .setContentText("GuardLink is visibly active. Tap Stop & Disconnect anytime.")
+            .setContentText("SafeLink is visibly active. Tap Stop & Disconnect anytime.")
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(openPending)
@@ -159,7 +159,7 @@ class GuardLinkForegroundService : Service() {
         private val _sessionState = MutableStateFlow(ActiveSessionState())
         val sessionState = _sessionState.asStateFlow()
 
-        fun startMonitor(context: Context, label: String = "GuardLink Monitoring Active") {
+        fun startMonitor(context: Context, label: String = "SafeLink Monitoring Active") {
             val intent = Intent(context, GuardLinkForegroundService::class.java).apply {
                 action = ACTION_START_MONITOR
                 putExtra(EXTRA_LABEL, label)

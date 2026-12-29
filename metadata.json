@@ -1,5 +1,5 @@
 {
-  "name": "GuardLink",
+  "name": "SafeLink",
   "description": "Secure Remote Mobile Device Management (RMDM) app for monitoring and managing owned Android devices with consent-based remote actions, device telemetry, file transfer, live camera/screen coordination, and full audit logging.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

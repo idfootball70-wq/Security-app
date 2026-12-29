@@ -141,7 +141,7 @@ fun AdminScaffold(
                             )
                         }
                     },
-                    title = { Text("GuardLink Admin", style = MaterialTheme.typography.titleLarge) },
+                    title = { Text("SafeLink Admin", style = MaterialTheme.typography.titleLarge) },
                     actions = {
                         StatusBadge(
                             label = "E2EE",

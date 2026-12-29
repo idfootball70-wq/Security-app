@@ -262,7 +262,7 @@ fun SharedFilesScreen(
             onDismissRequest = { deleteTarget = null },
             title = { Text("Delete File Record?") },
             text = {
-                Text("Remove \"${target.name}\" from GuardLink shared files? This action is recorded in the Audit Log.")
+                Text("Remove \"${target.name}\" from SafeLink shared files? This action is recorded in the Audit Log.")
             },
             confirmButton = {
                 Button(
