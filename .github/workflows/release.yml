@@ -49,11 +49,22 @@ jobs:
             echo "::warning::sdkmanager not found under $SDK_DIR"
           fi
 
-      - name: Set up Gradle cache
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
-      - name: Ensure gradlew is executable
-        run: chmod +x gradlew
+      - name: Resolve Gradle command
+        id: gradle_cmd
+        run: |
+          if [ -f "./gradlew" ] && [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            chmod +x gradlew
+            echo "cmd=./gradlew" >> "$GITHUB_OUTPUT"
+            echo "Using repository Gradle wrapper (./gradlew)"
+          else
+            echo "cmd=gradle" >> "$GITHUB_OUTPUT"
+            echo "gradlew/gradle-wrapper.jar not found in repo — using Gradle 9.3.1 from setup-gradle"
+          fi
 
       - name: Prepare signing configuration
         id: signing
@@ -83,11 +94,11 @@ jobs:
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
+        run: ${{ steps.gradle_cmd.outputs.cmd }} assembleRelease bundleRelease --no-daemon --stacktrace
 
       - name: Build Installable APK (Debug-signed fallback)
         if: steps.signing.outputs.mode == 'debug'
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+        run: ${{ steps.gradle_cmd.outputs.cmd }} assembleDebug --no-daemon --stacktrace
 
       - name: Collect release artifacts & resolve tag
         id: meta
