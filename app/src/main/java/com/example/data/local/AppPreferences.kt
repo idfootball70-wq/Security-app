@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -28,6 +29,8 @@ class AppPreferences(private val context: Context) {
     private val keyPairedOwnerEmail = stringPreferencesKey("paired_owner_email")
     private val keyPermanentlyPaired = booleanPreferencesKey("permanently_paired")
     private val keyAutoReconnect = booleanPreferencesKey("auto_reconnect_enabled")
+    private val keyTrustedCommands = stringSetPreferencesKey("trusted_command_types")
+    private val keyMonitoringNotifications = booleanPreferencesKey("monitoring_notifications_enabled")
 
     val darkThemeFlow: Flow<Boolean> = context.guardLinkDataStore.data.map { prefs ->
         prefs[keyDarkTheme] ?: true
@@ -44,6 +47,14 @@ class AppPreferences(private val context: Context) {
             permanentlyPaired = prefs[keyPermanentlyPaired] ?: false,
             autoReconnectEnabled = prefs[keyAutoReconnect] ?: true
         )
+    }
+
+    val trustedCommandTypesFlow: Flow<Set<String>> = context.guardLinkDataStore.data.map { prefs ->
+        prefs[keyTrustedCommands] ?: emptySet()
+    }
+
+    val monitoringNotificationsEnabledFlow: Flow<Boolean> = context.guardLinkDataStore.data.map { prefs ->
+        prefs[keyMonitoringNotifications] ?: true
     }
 
     suspend fun getOrCreateDeviceId(): String {
@@ -92,6 +103,32 @@ class AppPreferences(private val context: Context) {
         context.guardLinkDataStore.edit {
             it[keyPermanentlyPaired] = false
             it[keyAutoReconnect] = false
+        }
+    }
+
+    suspend fun trustCommandType(commandType: String) {
+        context.guardLinkDataStore.edit { prefs ->
+            val updated = (prefs[keyTrustedCommands] ?: emptySet()) + commandType
+            prefs[keyTrustedCommands] = updated
+        }
+    }
+
+    suspend fun revokeTrustedCommandType(commandType: String) {
+        context.guardLinkDataStore.edit { prefs ->
+            val updated = (prefs[keyTrustedCommands] ?: emptySet()) - commandType
+            prefs[keyTrustedCommands] = updated
+        }
+    }
+
+    suspend fun clearTrustedCommandTypes() {
+        context.guardLinkDataStore.edit { prefs ->
+            prefs[keyTrustedCommands] = emptySet()
+        }
+    }
+
+    suspend fun setMonitoringNotificationsEnabled(enabled: Boolean) {
+        context.guardLinkDataStore.edit { prefs ->
+            prefs[keyMonitoringNotifications] = enabled
         }
     }
 }

@@ -135,6 +135,8 @@ service cloud.firestore {
         (!('sdpOffer' in data) || (data.sdpOffer is string && data.sdpOffer.size() <= 8000)) &&
         (!('sdpAnswer' in data) || (data.sdpAnswer is string && data.sdpAnswer.size() <= 8000)) &&
         (!('encryptionTag' in data) || (data.encryptionTag is string && data.encryptionTag.size() <= 128)) &&
+        (!('liveFrame' in data) || (data.liveFrame is string && data.liveFrame.size() <= 180000)) &&
+        (!('liveFrameSeq' in data) || (data.liveFrameSeq is int && data.liveFrameSeq >= 0)) &&
         data.recording is bool &&
         isPastOrNowTimestamp(data.createdAt) &&
         isPastOrNowTimestamp(data.updatedAt);
@@ -252,7 +254,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
           isValidId(sessionId) &&
           incoming().keys().hasAll(['userId', 'deviceId', 'kind', 'cameraFacing', 'state', 'recording', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'deviceId', 'kind', 'cameraFacing', 'state', 'sdpOffer', 'sdpAnswer', 'encryptionTag', 'recording', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'deviceId', 'kind', 'cameraFacing', 'state', 'sdpOffer', 'sdpAnswer', 'encryptionTag', 'liveFrame', 'liveFrameSeq', 'recording', 'createdAt', 'updatedAt']) &&
           isValidSession(incoming(), userId);
         allow update: if isOwner(userId) &&
           isValidId(sessionId) &&
@@ -261,7 +263,7 @@ service cloud.firestore {
           incoming().deviceId == existing().deviceId &&
           incoming().kind == existing().kind &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['cameraFacing', 'state', 'sdpOffer', 'sdpAnswer', 'encryptionTag', 'recording', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['cameraFacing', 'state', 'sdpOffer', 'sdpAnswer', 'encryptionTag', 'liveFrame', 'liveFrameSeq', 'recording', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(sessionId);
       }
 

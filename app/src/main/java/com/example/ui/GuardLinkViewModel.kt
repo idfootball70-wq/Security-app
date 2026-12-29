@@ -27,7 +27,10 @@ import com.example.security.CryptoManager
 import com.example.service.GuardLinkForegroundService
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -40,6 +43,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class GuardLinkViewModel(
+    private val appContext: Context,
     private val repository: GuardLinkRepository,
     private val prefs: AppPreferences,
     private val telemetryCollector: DeviceTelemetryCollector,
@@ -69,7 +73,11 @@ class GuardLinkViewModel(
     private val _isAlertSoundPlaying = MutableStateFlow(false)
     val isAlertSoundPlaying: StateFlow<Boolean> = _isAlertSoundPlaying.asStateFlow()
 
+    private val _remoteCameraRequestFacing = MutableStateFlow<String?>(null)
+    val remoteCameraRequestFacing: StateFlow<String?> = _remoteCameraRequestFacing.asStateFlow()
+
     private val handledCommandIds = mutableSetOf<String>()
+    private val isUploadingFrame = AtomicBoolean(false)
     private var lastAutoSyncAtMs = 0L
 
     val darkTheme: StateFlow<Boolean> = prefs.darkThemeFlow.stateIn(
@@ -84,9 +92,21 @@ class GuardLinkViewModel(
         initialValue = PersistentPairingState()
     )
 
-    val networkStatus: StateFlow<LiveNetworkStatus> = networkMonitor.observeNetworkStatus().stateIn(
+    val trustedCommandTypes: StateFlow<Set<String>> = prefs.trustedCommandTypesFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = emptySet()
+    )
+
+    val monitoringNotificationsEnabled: StateFlow<Boolean> = prefs.monitoringNotificationsEnabledFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = true
+    )
+
+    val networkStatus: StateFlow<LiveNetworkStatus> = networkMonitor.observeNetworkStatus().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
         initialValue = networkMonitor.currentStatus()
     )
 
@@ -108,7 +128,7 @@ class GuardLinkViewModel(
     val commandsState: StateFlow<UiState<List<RemoteCommand>>> = repository.observeCommands(currentUserId)
         .map<List<RemoteCommand>, UiState<List<RemoteCommand>>> { UiState.Success(it) }
         .catch { error -> handleStreamError("commands", error) { emit(it) } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, UiState.Loading)
 
     val filesState: StateFlow<UiState<List<SharedFile>>> = repository.observeFiles(currentUserId)
         .map<List<SharedFile>, UiState<List<SharedFile>>> { UiState.Success(it) }
@@ -136,7 +156,11 @@ class GuardLinkViewModel(
             }
             prefs.operatingModeFlow.collect { stored ->
                 if (_selectedMode.value == null && stored != null) {
-                    _selectedMode.value = DeviceRole.fromRaw(stored)
+                    val role = DeviceRole.fromRaw(stored)
+                    _selectedMode.value = role
+                    if (role == DeviceRole.MANAGED && prefs.monitoringNotificationsEnabledFlow.first()) {
+                        GuardLinkForegroundService.startMonitor(appContext, "SafeLink Managed Device Active")
+                    }
                     val latestPairing = prefs.persistentPairingFlow.first()
                     if (latestPairing.autoReconnectEnabled && networkMonitor.currentStatus().connected) {
                         val now = System.currentTimeMillis()
@@ -180,9 +204,43 @@ class GuardLinkViewModel(
                             (cmd.status == "PENDING" || cmd.status == "AWAITING_CONSENT")
                     }
                     if (nextPending != null) {
-                        _activeIncomingCommand.value = nextPending
+                        val trusted = prefs.trustedCommandTypesFlow.first()
+                        if (nextPending.type in trusted) {
+                            acceptIncomingCommand(
+                                context = appContext,
+                                command = nextPending,
+                                rememberAlways = false,
+                                autoApproved = true
+                            )
+                        } else {
+                            _activeIncomingCommand.value = nextPending
+                        }
                     }
                 }
+            }
+        }
+        viewModelScope.launch {
+            GuardLinkForegroundService.notificationStopEvents.collect {
+                val deviceId = _localDeviceId.value
+                val hadCamera = _remoteCameraRequestFacing.value != null
+                _remoteCameraRequestFacing.value = null
+                if (deviceId.isNotBlank()) {
+                    if (hadCamera) {
+                        repository.stopCameraSessionDoc(deviceId)
+                    }
+                    repository.updateDeviceFlags(
+                        deviceId = deviceId,
+                        deviceName = android.os.Build.MODEL,
+                        updates = mapOf(
+                            "cameraActive" to false,
+                            "screenSharingActive" to false
+                        ),
+                        auditAction = "SESSION_STOPPED_FROM_NOTIFICATION",
+                        auditDetails = "Active session stopped via status bar notification",
+                        severity = "INFO"
+                    )
+                }
+                _events.tryEmit("Active session stopped from notification")
             }
         }
     }
@@ -206,6 +264,11 @@ class GuardLinkViewModel(
             _selectedMode.value = role
             prefs.setOperatingMode(role.name)
             prefs.markPermanentlyPaired(currentUserId, ownerEmail)
+            if (role == DeviceRole.MANAGED && prefs.monitoringNotificationsEnabledFlow.first()) {
+                GuardLinkForegroundService.startMonitor(appContext, "SafeLink Managed Device Active")
+            } else if (role == DeviceRole.ADMIN) {
+                GuardLinkForegroundService.stopIfIdleMonitor(appContext)
+            }
             repository.ensureUserProfile(role)
                 .onFailure { _events.tryEmit(it.localizedMessage ?: "Failed to save profile mode") }
             syncCurrentDeviceTelemetry(includeLocation = false, silent = false, ensureGmailPairing = true)
@@ -225,10 +288,27 @@ class GuardLinkViewModel(
         }
     }
 
+    fun toggleMonitoringNotifications(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setMonitoringNotificationsEnabled(enabled)
+            if (enabled) {
+                val active = GuardLinkForegroundService.sessionState.value
+                if (!active.cameraActive && !active.screenSharingActive) {
+                    GuardLinkForegroundService.startMonitor(appContext, "SafeLink Managed Device Active")
+                }
+                _events.tryEmit("Monitoring notifications turned ON")
+            } else {
+                GuardLinkForegroundService.stopIfIdleMonitor(appContext)
+                _events.tryEmit("Monitoring notifications turned OFF (active camera/screen notices stay on)")
+            }
+        }
+    }
+
     fun switchMode() {
         viewModelScope.launch {
             _selectedMode.value = null
             _isAdminPinUnlocked.value = false
+            GuardLinkForegroundService.stopIfIdleMonitor(appContext)
             prefs.clearOperatingMode()
         }
     }
@@ -398,12 +478,22 @@ class GuardLinkViewModel(
         }
     }
 
-    fun acceptIncomingCommand(context: Context, command: RemoteCommand) {
+    fun acceptIncomingCommand(
+        context: Context,
+        command: RemoteCommand,
+        rememberAlways: Boolean = false,
+        autoApproved: Boolean = false
+    ) {
         handledCommandIds.add(command.id)
-        _activeIncomingCommand.value = null
+        if (_activeIncomingCommand.value?.id == command.id) {
+            _activeIncomingCommand.value = null
+        }
         val type = CommandType.fromRaw(command.type)
         val payload = decryptCommandPayload(command)
         viewModelScope.launch {
+            if (rememberAlways) {
+                prefs.trustCommandType(command.type)
+            }
             val message = when (type) {
                 CommandType.ALERT_SOUND -> {
                     val ok = RemoteActionExecutor.playAlertSound(context)
@@ -432,7 +522,7 @@ class GuardLinkViewModel(
                     if (opened) "Opened $payload settings" else "Failed to open settings"
                 }
                 CommandType.REFRESH_TELEMETRY -> {
-                    syncCurrentDeviceTelemetry(includeLocation = false)
+                    syncCurrentDeviceTelemetry(includeLocation = false, silent = true)
                     "Telemetry refreshed"
                 }
                 CommandType.LOCK_GUIDE -> {
@@ -454,14 +544,28 @@ class GuardLinkViewModel(
                     )
                     "Disconnected by owner"
                 }
+                CommandType.CAMERA_REQUEST -> {
+                    val requestedFacing = if (payload.equals("FRONT", ignoreCase = true)) "FRONT" else "BACK"
+                    _remoteCameraRequestFacing.value = requestedFacing
+                    val myId = _localDeviceId.value
+                    if (myId.isNotBlank()) {
+                        repository.upsertActiveCameraSession(myId, requestedFacing)
+                    }
+                    "Live $requestedFacing camera stream started"
+                }
                 CommandType.CAMERA_STOP -> {
+                    _remoteCameraRequestFacing.value = null
                     GuardLinkForegroundService.stop(context)
+                    val myId = _localDeviceId.value
+                    if (myId.isNotBlank()) {
+                        repository.stopCameraSessionDoc(myId)
+                    }
                     repository.updateDeviceFlags(
-                        deviceId = _localDeviceId.value,
+                        deviceId = myId,
                         deviceName = android.os.Build.MODEL,
                         updates = mapOf("cameraActive" to false)
                     )
-                    "Camera preview stopped"
+                    "Camera stream stopped"
                 }
                 CommandType.SCREEN_SHARE_STOP -> {
                     GuardLinkForegroundService.stop(context)
@@ -472,10 +576,30 @@ class GuardLinkViewModel(
                     )
                     "Screen share stopped"
                 }
-                else -> "Approved by device user — open Managed Console to start"
+                else -> "Approved — open Managed Console for Android OS Screen prompt"
             }
-            repository.respondToCommand(command, "EXECUTED", message)
-            _events.tryEmit(message)
+            val auditResponse = if (autoApproved) "$message (auto-allowed)" else message
+            repository.respondToCommand(command, "EXECUTED", auditResponse)
+            val toast = when {
+                rememberAlways -> "$message • Auto-allow saved"
+                autoApproved -> "$message (auto-allowed)"
+                else -> message
+            }
+            _events.tryEmit(toast)
+        }
+    }
+
+    fun revokeTrustedCommandType(commandType: String) {
+        viewModelScope.launch {
+            prefs.revokeTrustedCommandType(commandType)
+            _events.tryEmit("Auto-allow removed for ${CommandType.fromRaw(commandType).label}")
+        }
+    }
+
+    fun clearAllTrustedCommandTypes() {
+        viewModelScope.launch {
+            prefs.clearTrustedCommandTypes()
+            _events.tryEmit("All auto-allow approvals reset")
         }
     }
 
@@ -557,33 +681,51 @@ class GuardLinkViewModel(
     fun startCameraSession(context: Context, facing: String) {
         viewModelScope.launch {
             val deviceId = _localDeviceId.value.ifBlank { return@launch }
+            _remoteCameraRequestFacing.value = facing
             GuardLinkForegroundService.startCameraIndicator(context)
-            repository.createSession(deviceId, "CAMERA", facing, "ACTIVE")
+            repository.upsertActiveCameraSession(deviceId, facing)
             repository.updateDeviceFlags(
                 deviceId = deviceId,
                 deviceName = android.os.Build.MODEL,
                 updates = mapOf("cameraActive" to true, "cameraConsent" to true),
                 auditAction = "CAMERA_PREVIEW_STARTED",
-                auditDetails = "Consented $facing camera preview active with visible indicator",
+                auditDetails = "Consented $facing camera live stream active with status notification",
                 severity = "WARNING"
             )
-            _events.tryEmit("Camera preview active ($facing) with visible indicator")
+            _events.tryEmit("Camera live stream active ($facing) — notification shown")
+        }
+    }
+
+    fun publishLiveFrame(facing: String, jpegBytes: ByteArray, seq: Long) {
+        val deviceId = _localDeviceId.value.ifBlank { return }
+        if (!isUploadingFrame.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                val packed = withContext(Dispatchers.Default) {
+                    CryptoManager.encryptBytesToPacked(jpegBytes, currentUserId)
+                }
+                repository.publishLiveCameraFrame(deviceId, facing, packed, seq)
+            } finally {
+                isUploadingFrame.set(false)
+            }
         }
     }
 
     fun stopCameraSession(context: Context) {
         viewModelScope.launch {
+            _remoteCameraRequestFacing.value = null
             val deviceId = _localDeviceId.value.ifBlank { return@launch }
             GuardLinkForegroundService.stop(context)
+            repository.stopCameraSessionDoc(deviceId)
             repository.updateDeviceFlags(
                 deviceId = deviceId,
                 deviceName = android.os.Build.MODEL,
                 updates = mapOf("cameraActive" to false),
                 auditAction = "CAMERA_PREVIEW_STOPPED",
-                auditDetails = "Camera preview stopped by user",
+                auditDetails = "Camera live stream stopped by user",
                 severity = "INFO"
             )
-            _events.tryEmit("Camera preview stopped")
+            _events.tryEmit("Camera live stream stopped")
         }
     }
 

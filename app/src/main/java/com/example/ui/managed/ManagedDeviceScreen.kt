@@ -3,9 +3,12 @@ package com.example.ui.managed
 import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -15,6 +18,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,20 +38,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenShare
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -55,7 +65,9 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.PersistentPairingState
+import com.example.data.model.CommandType
 import com.example.data.model.ManagedDevice
 import com.example.data.model.NetworkKind
 import com.example.data.model.UiState
@@ -84,21 +97,29 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.formatMb
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ManagedDeviceScreen(
     ownerEmail: String,
     pairingState: PersistentPairingState,
     liveNetworkStatus: LiveNetworkStatus,
+    trustedCommandTypes: Set<String>,
+    monitoringNotificationsEnabled: Boolean,
     localDeviceId: String,
     devicesState: UiState<List<ManagedDevice>>,
     snackbarHostState: SnackbarHostState,
     isAlertSoundPlaying: Boolean,
     isSyncing: Boolean,
+    remoteCameraRequestFacing: String?,
     onSyncTelemetry: (includeLocation: Boolean) -> Unit,
     onToggleAutoReconnect: (Boolean) -> Unit,
+    onToggleMonitoringNotifications: (Boolean) -> Unit,
+    onRevokeTrustedCommand: (String) -> Unit,
+    onClearAllTrustedCommands: () -> Unit,
     onVerifyPairingCode: (String) -> Unit,
     onUpdateConsent: (field: String, enabled: Boolean) -> Unit,
     onStartCameraSession: (facing: String) -> Unit,
+    onLiveFrame: (facing: String, jpegBytes: ByteArray, seq: Long) -> Unit,
     onStopCameraSession: () -> Unit,
     onStartScreenShareSession: () -> Unit,
     onStopScreenShareSession: () -> Unit,
@@ -119,8 +140,10 @@ fun ManagedDeviceScreen(
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { _ ->
-        GuardLinkForegroundService.startMonitor(context, "SafeLink Managed Device Active")
+    ) { granted ->
+        if (granted && monitoringNotificationsEnabled) {
+            GuardLinkForegroundService.startMonitor(context, "SafeLink Managed Device Active")
+        }
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
@@ -129,6 +152,25 @@ fun ManagedDeviceScreen(
         if (granted) {
             showCameraPreview = true
             onStartCameraSession(if (cameraLens == CameraSelector.LENS_FACING_FRONT) "FRONT" else "BACK")
+        }
+    }
+
+    LaunchedEffect(remoteCameraRequestFacing) {
+        if (remoteCameraRequestFacing != null) {
+            val targetLens = if (remoteCameraRequestFacing.equals("FRONT", ignoreCase = true)) {
+                CameraSelector.LENS_FACING_FRONT
+            } else {
+                CameraSelector.LENS_FACING_BACK
+            }
+            cameraLens = targetLens
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                showCameraPreview = true
+                onStartCameraSession(remoteCameraRequestFacing)
+            } else {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        } else if (showCameraPreview) {
+            showCameraPreview = false
         }
     }
 
@@ -194,9 +236,9 @@ fun ManagedDeviceScreen(
                 }
             }
 
-            // Visible Active Foreground Session Banner
+            // Ring Alert Stop Control (live session safety indicator runs via status bar notification)
             item {
-                AnimatedVisibility(visible = sessionState.running || isAlertSoundPlaying) {
+                AnimatedVisibility(visible = isAlertSoundPlaying) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -221,31 +263,23 @@ fun ManagedDeviceScreen(
                                 )
                                 Column {
                                     Text(
-                                        text = if (isAlertSoundPlaying) "RING ALERT PLAYING" else sessionState.label,
+                                        text = "RING ALERT PLAYING",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onErrorContainer,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "Visible indicator active • Stop anytime",
+                                        text = "Tap Stop to silence",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onErrorContainer
                                     )
                                 }
                             }
                             Button(
-                                onClick = {
-                                    if (isAlertSoundPlaying) onStopAlertSound()
-                                    if (showCameraPreview) {
-                                        showCameraPreview = false
-                                        onStopCameraSession()
-                                    }
-                                    if (sessionState.screenSharingActive) onStopScreenShareSession()
-                                    GuardLinkForegroundService.stop(context)
-                                },
+                                onClick = { onStopAlertSound() },
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                             ) {
-                                Icon(if (isAlertSoundPlaying) Icons.Rounded.NotificationsOff else Icons.Rounded.Stop, null, Modifier.size(16.dp))
+                                Icon(Icons.Rounded.NotificationsOff, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Stop")
                             }
@@ -295,12 +329,16 @@ fun ManagedDeviceScreen(
                             Button(
                                 onClick = {
                                     onSyncTelemetry(selfDevice?.locationConsent == true)
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                                    ) {
-                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    if (monitoringNotificationsEnabled) {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else {
+                                            GuardLinkForegroundService.startMonitor(context, "SafeLink Managed Device Active")
+                                        }
                                     } else {
-                                        GuardLinkForegroundService.startMonitor(context, "SafeLink Managed Device Active")
+                                        GuardLinkForegroundService.stopIfIdleMonitor(context)
                                     }
                                 },
                                 enabled = !isSyncing,
@@ -338,11 +376,107 @@ fun ManagedDeviceScreen(
                             }
                         },
                         onPhotoCaptured = onPhotoCaptured,
+                        onLiveFrame = { bytes, seq ->
+                            val facingLabel = if (cameraLens == CameraSelector.LENS_FACING_FRONT) "FRONT" else "BACK"
+                            onLiveFrame(facingLabel, bytes, seq)
+                        },
                         onStop = {
                             showCameraPreview = false
                             onStopCameraSession()
                         }
                     )
+                }
+            }
+
+            // Background Running Mode Card (with mandatory visible notification)
+            item {
+                val bgRunning = sessionState.running
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Background Mode",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (bgRunning) sessionState.label else "Paused — tap Start to keep running",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            StatusBadge(
+                                label = if (bgRunning) "RUNNING" else "PAUSED",
+                                color = if (bgRunning) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline
+                            )
+                        }
+                        Text(
+                            text = "SafeLink stays active in the background with a visible status bar notification so sync and approved commands keep working when you leave the app.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = {
+                                    if (bgRunning) {
+                                        if (showCameraPreview) {
+                                            showCameraPreview = false
+                                            onStopCameraSession()
+                                        }
+                                        if (sessionState.screenSharingActive) onStopScreenShareSession()
+                                        GuardLinkForegroundService.stop(context)
+                                    } else {
+                                        if (!monitoringNotificationsEnabled) {
+                                            onToggleMonitoringNotifications(true)
+                                        }
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else {
+                                            GuardLinkForegroundService.startMonitor(context, "SafeLink Managed Device Active")
+                                        }
+                                    }
+                                },
+                                colors = if (bgRunning) {
+                                    ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                                } else {
+                                    ButtonDefaults.buttonColors()
+                                },
+                                modifier = Modifier.weight(1f).testTag("background_mode_toggle_button")
+                            ) {
+                                Icon(if (bgRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (bgRunning) "Stop" else "Start")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                        data = Uri.fromParts("package", context.packageName, null)
+                                    }
+                                    try {
+                                        context.startActivity(intent)
+                                    } catch (_: Exception) {
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).testTag("app_battery_settings_button")
+                            ) {
+                                Icon(Icons.Rounded.Settings, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Battery Info")
+                            }
+                        }
+                    }
                 }
             }
 
@@ -483,6 +617,21 @@ fun ManagedDeviceScreen(
                             checked = selfDevice?.clipboardConsent == true,
                             onCheckedChange = { onUpdateConsent("clipboardConsent", it) }
                         )
+                        ConsentToggleRow(
+                            icon = if (monitoringNotificationsEnabled) Icons.Rounded.Notifications else Icons.Rounded.NotificationsOff,
+                            title = "Monitoring Notifications",
+                            subtitle = "Show or hide routine SafeLink status notification. Active camera and screen-share notices stay required by Android.",
+                            checked = monitoringNotificationsEnabled,
+                            onCheckedChange = { enable ->
+                                onToggleMonitoringNotifications(enable)
+                                if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            },
+                            switchModifier = Modifier.testTag("monitoring_notifications_switch")
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(
                                 onClick = {
@@ -521,6 +670,74 @@ fun ManagedDeviceScreen(
                     }
                 }
             }
+
+            // Saved Auto-Allow Approvals Card
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Saved Auto-Allow Approvals",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (trustedCommandTypes.isNotEmpty()) {
+                                TextButton(
+                                    onClick = onClearAllTrustedCommands,
+                                    modifier = Modifier.testTag("reset_auto_allow_button")
+                                ) {
+                                    Text("Reset All")
+                                }
+                            }
+                        }
+                        if (trustedCommandTypes.isEmpty()) {
+                            Text(
+                                text = "When an Admin action arrives, choose \"Allow Always\" once. It will run automatically next time without asking again.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                trustedCommandTypes.sorted().forEach { rawType ->
+                                    val cmdLabel = CommandType.fromRaw(rawType).label
+                                    InputChip(
+                                        selected = true,
+                                        onClick = { onRevokeTrustedCommand(rawType) },
+                                        label = { Text(cmdLabel) },
+                                        trailingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Remove auto-allow for $cmdLabel",
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Tap any chip to require approval again.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
         }
         SnackbarHost(
             hostState = snackbarHostState,
@@ -537,7 +754,8 @@ private fun ConsentToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    switchModifier: Modifier = Modifier
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -555,6 +773,6 @@ private fun ConsentToggleRow(
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = switchModifier)
     }
 }

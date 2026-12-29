@@ -225,6 +225,8 @@ data class RemoteSession(
     val sdpOffer: String = "",
     val sdpAnswer: String = "",
     val encryptionTag: String = "AES-256-GCM",
+    val liveFrame: String = "",
+    val liveFrameSeq: Long = 0L,
     val recording: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null

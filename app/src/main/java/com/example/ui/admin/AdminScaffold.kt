@@ -37,6 +37,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -87,6 +90,7 @@ private val adminTabs = listOf(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AdminScaffold(
+    ownerUid: String,
     ownerEmail: String,
     liveNetworkStatus: LiveNetworkStatus,
     localDeviceId: String,
@@ -119,6 +123,15 @@ fun AdminScaffold(
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: AdminRoutes.DEVICES
+    var activeLiveCamera by remember { mutableStateOf<Pair<ManagedDevice, String>?>(null) }
+
+    val dispatchWithViewer: (ManagedDevice, CommandType, String, Boolean) -> Unit = { dev, type, payload, enc ->
+        onDispatchCommand(dev, type, payload, enc)
+        if (type == CommandType.CAMERA_REQUEST) {
+            val facing = if (payload.equals("FRONT", ignoreCase = true)) "FRONT" else "BACK"
+            activeLiveCamera = dev to facing
+        }
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
@@ -241,7 +254,7 @@ fun AdminScaffold(
                             onOpenPairDialog = onOpenPairDialog,
                             onApprovePairing = onApprovePairing,
                             onRejectPairing = onRejectPairing,
-                            onQuickCommand = { dev, type, payload -> onDispatchCommand(dev, type, payload, true) },
+                            onQuickCommand = { dev, type, payload -> dispatchWithViewer(dev, type, payload, true) },
                             onDisconnectDevice = onDisconnectDevice
                         )
                     }
@@ -250,7 +263,7 @@ fun AdminScaffold(
                             localDeviceId = localDeviceId,
                             devicesState = devicesState,
                             commandsState = commandsState,
-                            onDispatchCommand = onDispatchCommand
+                            onDispatchCommand = dispatchWithViewer
                         )
                     }
                     composable(AdminRoutes.FILES) {
@@ -282,6 +295,25 @@ fun AdminScaffold(
                     }
                 }
             }
+        }
+
+        activeLiveCamera?.let { (targetDevice, initialFacing) ->
+            val allSessions = (sessionsState as? UiState.Success)?.data.orEmpty()
+            val liveSession = allSessions.firstOrNull { it.id == "cam_${targetDevice.id}" }
+                ?: allSessions.firstOrNull { it.deviceId == targetDevice.id && it.kind == "CAMERA" }
+            LiveCameraViewerDialog(
+                targetDevice = targetDevice,
+                initialFacing = initialFacing,
+                ownerUid = ownerUid,
+                session = liveSession,
+                onSwitchLens = { nextFacing ->
+                    onDispatchCommand(targetDevice, CommandType.CAMERA_REQUEST, nextFacing, true)
+                },
+                onStopRemoteCamera = {
+                    onDispatchCommand(targetDevice, CommandType.CAMERA_STOP, "Stop", true)
+                },
+                onDismiss = { activeLiveCamera = null }
+            )
         }
     }
 }

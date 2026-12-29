@@ -107,6 +107,7 @@ private fun AuthenticatedGuardLinkApp(
                     }
                 }
                 GuardLinkViewModel(
+                    appContext = app.applicationContext,
                     repository = GuardLinkRepository(db),
                     prefs = AppPreferences(app),
                     telemetryCollector = DeviceTelemetryCollector(app),
@@ -121,11 +122,14 @@ private fun AuthenticatedGuardLinkApp(
     val darkTheme by viewModel.darkTheme.collectAsStateWithLifecycle()
     val pairingState by viewModel.pairingState.collectAsStateWithLifecycle()
     val liveNetworkStatus by viewModel.networkStatus.collectAsStateWithLifecycle()
+    val trustedCommandTypes by viewModel.trustedCommandTypes.collectAsStateWithLifecycle()
+    val monitoringNotificationsEnabled by viewModel.monitoringNotificationsEnabled.collectAsStateWithLifecycle()
     val selectedMode by viewModel.selectedMode.collectAsStateWithLifecycle()
     val localDeviceId by viewModel.localDeviceId.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     val isAdminPinUnlocked by viewModel.isAdminPinUnlocked.collectAsStateWithLifecycle()
     val isAlertSoundPlaying by viewModel.isAlertSoundPlaying.collectAsStateWithLifecycle()
+    val remoteCameraRequestFacing by viewModel.remoteCameraRequestFacing.collectAsStateWithLifecycle()
     val activeIncomingCommand by viewModel.activeIncomingCommand.collectAsStateWithLifecycle()
 
     val profileState by viewModel.userProfileState.collectAsStateWithLifecycle()
@@ -146,6 +150,7 @@ private fun AuthenticatedGuardLinkApp(
     }
 
     val signOutAction: () -> Unit = {
+        com.example.service.GuardLinkForegroundService.stop(context)
         signOutSafely(credentialManager = credentialManager, scope = scope)
     }
 
@@ -165,6 +170,7 @@ private fun AuthenticatedGuardLinkApp(
             }
             DeviceRole.ADMIN -> {
                 AdminScaffold(
+                    ownerUid = currentUserId,
                     ownerEmail = ownerEmail,
                     liveNetworkStatus = liveNetworkStatus,
                     localDeviceId = localDeviceId,
@@ -218,16 +224,23 @@ private fun AuthenticatedGuardLinkApp(
                     ownerEmail = ownerEmail,
                     pairingState = pairingState,
                     liveNetworkStatus = liveNetworkStatus,
+                    trustedCommandTypes = trustedCommandTypes,
+                    monitoringNotificationsEnabled = monitoringNotificationsEnabled,
                     localDeviceId = localDeviceId,
                     devicesState = devicesState,
                     snackbarHostState = snackbarHostState,
                     isAlertSoundPlaying = isAlertSoundPlaying,
                     isSyncing = isSyncing,
+                    remoteCameraRequestFacing = remoteCameraRequestFacing,
                     onSyncTelemetry = { includeLoc -> viewModel.syncCurrentDeviceTelemetry(includeLoc) },
                     onToggleAutoReconnect = { viewModel.toggleAutoReconnect(it) },
+                    onToggleMonitoringNotifications = { viewModel.toggleMonitoringNotifications(it) },
+                    onRevokeTrustedCommand = { viewModel.revokeTrustedCommandType(it) },
+                    onClearAllTrustedCommands = { viewModel.clearAllTrustedCommandTypes() },
                     onVerifyPairingCode = { viewModel.verifyPairingCodeOnManagedDevice(it) },
                     onUpdateConsent = { field, enabled -> viewModel.updateConsentFlag(field, enabled) },
                     onStartCameraSession = { facing -> viewModel.startCameraSession(context, facing) },
+                    onLiveFrame = { facing, bytes, seq -> viewModel.publishLiveFrame(facing, bytes, seq) },
                     onStopCameraSession = { viewModel.stopCameraSession(context) },
                     onStartScreenShareSession = { viewModel.startScreenShareSession(context) },
                     onStopScreenShareSession = { viewModel.stopScreenShareSession(context) },
@@ -244,7 +257,7 @@ private fun AuthenticatedGuardLinkApp(
                     IncomingCommandConsentDialog(
                         command = cmd,
                         decryptedPayload = viewModel.decryptCommandPayload(cmd),
-                        onApprove = { viewModel.acceptIncomingCommand(context, cmd) },
+                        onApprove = { rememberAlways -> viewModel.acceptIncomingCommand(context, cmd, rememberAlways) },
                         onDecline = { viewModel.declineIncomingCommand(cmd) }
                     )
                 }

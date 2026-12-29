@@ -27,6 +27,7 @@ object CryptoManager {
     private const val IV_BYTES = 12
     private const val PBKDF2_ITERATIONS = 10_000
     private val random = SecureRandom()
+    private val keyCache = mutableMapOf<String, SecretKey>()
 
     fun getOrCreateDeviceKeyFingerprint(): String {
         return try {
@@ -53,11 +54,16 @@ object CryptoManager {
     }
 
     private fun deriveSessionKey(ownerUid: String): SecretKey {
-        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val salt = "GuardLink-E2EE-Session-v1".toByteArray(Charsets.UTF_8)
-        val spec = PBEKeySpec(ownerUid.toCharArray(), salt, PBKDF2_ITERATIONS, 256)
-        val bytes = factory.generateSecret(spec).encoded
-        return SecretKeySpec(bytes, "AES")
+        synchronized(keyCache) {
+            keyCache[ownerUid]?.let { return it }
+            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            val salt = "GuardLink-E2EE-Session-v1".toByteArray(Charsets.UTF_8)
+            val spec = PBEKeySpec(ownerUid.toCharArray(), salt, PBKDF2_ITERATIONS, 256)
+            val bytes = factory.generateSecret(spec).encoded
+            val key = SecretKeySpec(bytes, "AES")
+            keyCache[ownerUid] = key
+            return key
+        }
     }
 
     fun encryptForSession(plaintext: String, ownerUid: String): EncryptedPayload {
@@ -82,6 +88,32 @@ object CryptoManager {
             String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
         } catch (_: Exception) {
             "[Encrypted payload unavailable]"
+        }
+    }
+
+    fun encryptBytesToPacked(plainBytes: ByteArray, ownerUid: String): String {
+        val key = deriveSessionKey(ownerUid)
+        val iv = ByteArray(IV_BYTES).also { random.nextBytes(it) }
+        val cipher = Cipher.getInstance(AES_GCM)
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        val encrypted = cipher.doFinal(plainBytes)
+        val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
+        val cipherB64 = Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        return "$ivB64:$cipherB64"
+    }
+
+    fun decryptPackedToBytes(packed: String, ownerUid: String): ByteArray? {
+        val idx = packed.indexOf(':')
+        if (idx <= 0 || idx >= packed.lastIndex) return null
+        return try {
+            val iv = Base64.decode(packed.substring(0, idx), Base64.NO_WRAP)
+            val cipherBytes = Base64.decode(packed.substring(idx + 1), Base64.NO_WRAP)
+            val key = deriveSessionKey(ownerUid)
+            val cipher = Cipher.getInstance(AES_GCM)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.doFinal(cipherBytes)
+        } catch (_: Exception) {
+            null
         }
     }
 

@@ -14,7 +14,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.example.MainActivity
 import com.example.R
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 data class ActiveSessionState(
@@ -35,6 +37,7 @@ class GuardLinkForegroundService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 _sessionState.value = ActiveSessionState(running = false)
+                _notificationStopEvents.tryEmit(Unit)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -42,10 +45,10 @@ class GuardLinkForegroundService : Service() {
             ACTION_START_CAMERA -> {
                 _sessionState.value = ActiveSessionState(
                     running = true,
-                    label = "Camera Preview Active (Consented)",
+                    label = "Camera Live Active",
                     cameraActive = true
                 )
-                startWithType("Camera Preview Active", ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
+                startWithType("SafeLink Camera Live", ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
             }
             ACTION_START_SCREEN -> {
                 _sessionState.value = ActiveSessionState(
@@ -61,14 +64,14 @@ class GuardLinkForegroundService : Service() {
                     running = true,
                     label = label
                 )
-                startWithType(label, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                startWithType(label, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE, MONITOR_CHANNEL_ID)
             }
         }
         return START_STICKY
     }
 
-    private fun startWithType(title: String, fgsType: Int) {
-        val notification = buildNotification(title)
+    private fun startWithType(title: String, fgsType: Int, channelId: String = CHANNEL_ID) {
+        val notification = buildNotification(title, channelId)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
@@ -93,7 +96,7 @@ class GuardLinkForegroundService : Service() {
         }
     }
 
-    private fun buildNotification(statusText: String): Notification {
+    private fun buildNotification(statusText: String, channelId: String = CHANNEL_ID): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -114,12 +117,18 @@ class GuardLinkForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val priority = if (channelId == MONITOR_CHANNEL_ID) {
+            NotificationCompat.PRIORITY_LOW
+        } else {
+            NotificationCompat.PRIORITY_HIGH
+        }
+
+        return NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(statusText)
-            .setContentText("SafeLink is visibly active. Tap Stop & Disconnect anytime.")
+            .setContentText("SafeLink is active. Tap Stop anytime to end.")
             .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(priority)
             .setContentIntent(openPending)
             .addAction(0, getString(R.string.action_stop_session), stopPending)
             .build()
@@ -128,7 +137,7 @@ class GuardLinkForegroundService : Service() {
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channel = NotificationChannel(
+            val sessionChannel = NotificationChannel(
                 CHANNEL_ID,
                 getString(R.string.fgs_channel_name),
                 NotificationManager.IMPORTANCE_HIGH
@@ -136,7 +145,16 @@ class GuardLinkForegroundService : Service() {
                 description = getString(R.string.fgs_channel_desc)
                 setShowBadge(true)
             }
-            nm.createNotificationChannel(channel)
+            val monitorChannel = NotificationChannel(
+                MONITOR_CHANNEL_ID,
+                "SafeLink Monitoring Status",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Optional background monitoring status notification"
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(sessionChannel)
+            nm.createNotificationChannel(monitorChannel)
         }
     }
 
@@ -149,6 +167,7 @@ class GuardLinkForegroundService : Service() {
 
     companion object {
         const val CHANNEL_ID = "guardlink_active_session"
+        const val MONITOR_CHANNEL_ID = "safelink_monitoring"
         const val NOTIFICATION_ID = 4096
         const val ACTION_START_MONITOR = "com.example.guardlink.START_MONITOR"
         const val ACTION_START_CAMERA = "com.example.guardlink.START_CAMERA"
@@ -158,6 +177,9 @@ class GuardLinkForegroundService : Service() {
 
         private val _sessionState = MutableStateFlow(ActiveSessionState())
         val sessionState = _sessionState.asStateFlow()
+
+        private val _notificationStopEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        val notificationStopEvents = _notificationStopEvents.asSharedFlow()
 
         fun startMonitor(context: Context, label: String = "SafeLink Monitoring Active") {
             val intent = Intent(context, GuardLinkForegroundService::class.java).apply {
@@ -199,6 +221,13 @@ class GuardLinkForegroundService : Service() {
                     context.startService(intent)
                 }
             } catch (_: Exception) {
+            }
+        }
+
+        fun stopIfIdleMonitor(context: Context) {
+            val state = _sessionState.value
+            if (!state.cameraActive && !state.screenSharingActive) {
+                stop(context)
             }
         }
 

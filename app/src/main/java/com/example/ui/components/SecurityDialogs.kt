@@ -1,10 +1,12 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,6 +18,7 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -106,10 +109,11 @@ fun AdminPinLockDialog(
 fun IncomingCommandConsentDialog(
     command: RemoteCommand,
     decryptedPayload: String,
-    onApprove: () -> Unit,
+    onApprove: (rememberAlways: Boolean) -> Unit,
     onDecline: () -> Unit
 ) {
     val type = CommandType.fromRaw(command.type)
+    var rememberAlways by remember(command.id) { mutableStateOf(true) }
     AlertDialog(
         onDismissRequest = onDecline,
         icon = {
@@ -154,8 +158,27 @@ fun IncomingCommandConsentDialog(
                         )
                     }
                 }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { rememberAlways = !rememberAlways },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Checkbox(
+                        checked = rememberAlways,
+                        onCheckedChange = { rememberAlways = it },
+                        modifier = Modifier.testTag("consent_remember_checkbox")
+                    )
+                    Text(
+                        text = "Allow always — don't ask again for ${type.label}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
                 Text(
-                    text = "SafeLink never runs hidden actions. Approve only if you expect this request.",
+                    text = "SafeLink logs every action transparently. You can reset auto-allow approvals anytime from the Managed Device screen.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -163,11 +186,11 @@ fun IncomingCommandConsentDialog(
         },
         confirmButton = {
             Button(
-                onClick = onApprove,
+                onClick = { onApprove(rememberAlways) },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
                 modifier = Modifier.testTag("consent_approve_button")
             ) {
-                Text("Allow", fontWeight = FontWeight.Bold)
+                Text(if (rememberAlways) "Allow Always" else "Allow Once", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

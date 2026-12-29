@@ -732,6 +732,107 @@ class GuardLinkRepository(
         }
     }
 
+    suspend fun upsertActiveCameraSession(deviceId: String, cameraFacing: String): Result<String> {
+        val sessionId = "cam_$deviceId"
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/sessions/$sessionId"
+        return try {
+            val uid = requireUserId()
+            val ref = userDoc(uid).collection("sessions").document(sessionId)
+            path = ref.path
+            val exists = try { ref.get().await().exists() } catch (_: Exception) { false }
+            if (exists) {
+                ref.update(
+                    mapOf(
+                        "cameraFacing" to cameraFacing,
+                        "state" to "ACTIVE",
+                        "liveFrame" to "",
+                        "liveFrameSeq" to 0L,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "userId" to uid,
+                        "deviceId" to deviceId.take(128),
+                        "kind" to "CAMERA",
+                        "cameraFacing" to cameraFacing,
+                        "state" to "ACTIVE",
+                        "sdpOffer" to "safelink-live-v1:kind=CAMERA:facing=$cameraFacing",
+                        "encryptionTag" to "AES-256-GCM",
+                        "liveFrame" to "",
+                        "liveFrameSeq" to 0L,
+                        "recording" to false,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(sessionId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun publishLiveCameraFrame(
+        deviceId: String,
+        cameraFacing: String,
+        encryptedFrame: String,
+        seq: Long
+    ): Result<Unit> {
+        if (encryptedFrame.length > 175_000) {
+            return Result.failure(IllegalArgumentException("Frame too large"))
+        }
+        val sessionId = "cam_$deviceId"
+        return try {
+            val uid = requireUserId()
+            val ref = userDoc(uid).collection("sessions").document(sessionId)
+            ref.update(
+                mapOf(
+                    "cameraFacing" to cameraFacing,
+                    "state" to "ACTIVE",
+                    "liveFrame" to encryptedFrame,
+                    "liveFrameSeq" to seq,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // If doc wasn't created yet, fall back to upsert once
+            try {
+                upsertActiveCameraSession(deviceId, cameraFacing)
+                Result.success(Unit)
+            } catch (err: Exception) {
+                Result.failure(err)
+            }
+        }
+    }
+
+    suspend fun stopCameraSessionDoc(deviceId: String): Result<Unit> {
+        val sessionId = "cam_$deviceId"
+        return try {
+            val uid = requireUserId()
+            val ref = userDoc(uid).collection("sessions").document(sessionId)
+            ref.update(
+                mapOf(
+                    "state" to "STOPPED",
+                    "liveFrame" to "",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Result.success(Unit)
+        }
+    }
+
     // --- Append-only Audit Log ---
 
     suspend fun appendAuditLog(
