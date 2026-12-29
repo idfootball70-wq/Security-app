@@ -13,25 +13,29 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 
 data class LiveNetworkStatus(
     val connected: Boolean = false,
+    val validated: Boolean = false,
     val kind: NetworkKind = NetworkKind.OFFLINE,
-    val detail: String = "Offline"
+    val detail: String = "Offline",
+    val dataSaverBlocked: Boolean = false
 )
 
 class NetworkMonitor(private val context: Context) {
 
     fun currentStatus(): LiveNetworkStatus {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return LiveNetworkStatus(false, NetworkKind.UNKNOWN, "Unavailable")
-        val network = cm.activeNetwork ?: return LiveNetworkStatus(false, NetworkKind.OFFLINE, "No Internet")
+            ?: return LiveNetworkStatus(false, false, NetworkKind.UNKNOWN, "Unavailable", false)
+        val dataSaverBlocked = isDataSaverBlocking(cm)
+        val network = cm.activeNetwork
+            ?: return LiveNetworkStatus(false, false, NetworkKind.OFFLINE, "Connection Lost — No Internet", dataSaverBlocked)
         val caps = cm.getNetworkCapabilities(network)
-            ?: return LiveNetworkStatus(false, NetworkKind.OFFLINE, "Offline")
-        return buildStatus(caps)
+            ?: return LiveNetworkStatus(false, false, NetworkKind.OFFLINE, "Connection Lost — Offline", dataSaverBlocked)
+        return buildStatus(caps, dataSaverBlocked)
     }
 
     fun observeNetworkStatus(): Flow<LiveNetworkStatus> = callbackFlow {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         if (cm == null) {
-            trySend(LiveNetworkStatus(false, NetworkKind.UNKNOWN, "Unavailable"))
+            trySend(LiveNetworkStatus(false, false, NetworkKind.UNKNOWN, "Unavailable", false))
             close()
             return@callbackFlow
         }
@@ -41,32 +45,42 @@ class NetworkMonitor(private val context: Context) {
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                val caps = cm.getNetworkCapabilities(network)
-                if (caps != null) {
-                    trySend(buildStatus(caps))
+                trySend(currentStatus())
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                // Only emit capabilities for the active default route to prevent stale Wi-Fi/Cell flapping
+                val active = cm.activeNetwork
+                if (active == null || active == network) {
+                    trySend(buildStatus(networkCapabilities, isDataSaverBlocking(cm)))
                 } else {
                     trySend(currentStatus())
                 }
             }
 
-            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                trySend(buildStatus(networkCapabilities))
-            }
-
             override fun onLost(network: Network) {
                 trySend(currentStatus())
             }
+
+            override fun onUnavailable() {
+                trySend(LiveNetworkStatus(false, false, NetworkKind.OFFLINE, "Connection Lost — No Internet", isDataSaverBlocking(cm)))
+            }
         }
 
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
-
-        try {
-            cm.registerNetworkCallback(request, callback)
+        // Prefer registerDefaultNetworkCallback so Wi-Fi <-> Mobile Data handoffs report the real active route
+        val registeredDefault = try {
+            cm.registerDefaultNetworkCallback(callback)
+            true
         } catch (_: Exception) {
+            false
+        }
+
+        if (!registeredDefault) {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
             try {
-                cm.registerDefaultNetworkCallback(callback)
+                cm.registerNetworkCallback(request, callback)
             } catch (_: Exception) {
                 trySend(currentStatus())
             }
@@ -80,36 +94,56 @@ class NetworkMonitor(private val context: Context) {
         }
     }.distinctUntilChanged()
 
-    private fun buildStatus(caps: NetworkCapabilities): LiveNetworkStatus {
+    private fun isDataSaverBlocking(cm: ConnectivityManager): Boolean {
+        return try {
+            cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun buildStatus(caps: NetworkCapabilities, dataSaverBlocked: Boolean): LiveNetworkStatus {
         val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         if (!hasInternet) {
-            return LiveNetworkStatus(false, NetworkKind.OFFLINE, "No Internet")
+            return LiveNetworkStatus(false, false, NetworkKind.OFFLINE, "Connection Lost — No Internet", dataSaverBlocked)
         }
         return when {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ->
                 LiveNetworkStatus(
                     connected = true,
+                    validated = validated,
                     kind = NetworkKind.CELLULAR,
-                    detail = if (validated) "Mobile Data • Ready" else "Mobile Data • Connecting"
+                    detail = when {
+                        dataSaverBlocked -> "Mobile Data • Background Restricted"
+                        validated -> "Mobile Data • Stable"
+                        else -> "Mobile Data • Reconnecting…"
+                    },
+                    dataSaverBlocked = dataSaverBlocked
                 )
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ->
                 LiveNetworkStatus(
                     connected = true,
+                    validated = validated,
                     kind = NetworkKind.WIFI,
-                    detail = if (validated) "Wi-Fi • Ready" else "Wi-Fi • Connecting"
+                    detail = if (validated) "Wi-Fi • Ready" else "Wi-Fi • Checking Internet…",
+                    dataSaverBlocked = dataSaverBlocked
                 )
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ->
                 LiveNetworkStatus(
                     connected = true,
+                    validated = validated,
                     kind = NetworkKind.ETHERNET,
-                    detail = "Ethernet • Ready"
+                    detail = "Ethernet • Ready",
+                    dataSaverBlocked = dataSaverBlocked
                 )
             else ->
                 LiveNetworkStatus(
                     connected = true,
+                    validated = validated,
                     kind = NetworkKind.UNKNOWN,
-                    detail = "Internet Connected"
+                    detail = "Internet Connected",
+                    dataSaverBlocked = dataSaverBlocked
                 )
         }
     }

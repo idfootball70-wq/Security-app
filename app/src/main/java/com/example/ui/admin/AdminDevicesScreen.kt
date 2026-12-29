@@ -52,10 +52,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -97,7 +100,17 @@ fun AdminDevicesScreen(
     val devices = (devicesState as? UiState.Success)?.data.orEmpty()
     val pairings = (pairingsState as? UiState.Success)?.data.orEmpty()
     val pendingPairings = pairings.filter { it.status == "PENDING" }
-    val onlineCount = devices.count { it.status == DeviceStatus.ONLINE.name }
+
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(10_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+
+    val onlineCount = devices.count { resolveReachability(it, nowMs).state == ReachabilityState.ONLINE }
+    val lostCount = devices.count { resolveReachability(it, nowMs).state == ReachabilityState.LOST }
     val avgHealth = if (devices.isNotEmpty()) devices.map { it.healthScore }.average().toInt() else 0
 
     LazyColumn(
@@ -107,6 +120,51 @@ fun AdminDevicesScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 100.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // Admin Connection Loss Alert Banner
+        if (!liveNetworkStatus.connected || !liveNetworkStatus.validated) {
+            item {
+                val isHardOffline = !liveNetworkStatus.connected
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isHardOffline) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, if (isHardOffline) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary),
+                    modifier = Modifier.fillMaxWidth().testTag("admin_connection_lost_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WifiOff,
+                                contentDescription = "Connection lost",
+                                tint = if (isHardOffline) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
+                            )
+                            Column {
+                                Text(
+                                    text = if (isHardOffline) "Connection Lost — No Internet" else "Connection Unstable (${liveNetworkStatus.kind.name})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (isHardOffline) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (isHardOffline) "Waiting for Mobile Data or Wi-Fi to reconnect automatically." else liveNetworkStatus.detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isHardOffline) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        TextButton(onClick = onSyncSelf) {
+                            Text("Retry", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
         // Overview Hero Strip
         item {
             Surface(
@@ -187,9 +245,9 @@ fun AdminDevicesScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             KpiTile(
-                                label = "PENDING",
-                                value = "${pendingPairings.size}",
-                                color = MaterialTheme.colorScheme.tertiary,
+                                label = if (lostCount > 0) "LOST" else "PENDING",
+                                value = if (lostCount > 0) "$lostCount" else "${pendingPairings.size}",
+                                color = if (lostCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -316,6 +374,7 @@ fun AdminDevicesScreen(
                     items(devices, key = { it.id }) { device ->
                         DeviceTelemetryCard(
                             device = device,
+                            nowMs = nowMs,
                             isCurrentDevice = device.id == localDeviceId,
                             onQuickCommand = onQuickCommand,
                             onDisconnect = { onDisconnectDevice(device) }
@@ -408,20 +467,60 @@ private fun PairingApprovalCard(
     }
 }
 
+private enum class ReachabilityState { ONLINE, DELAYED, LOST, DISCONNECTED }
+
+private data class DeviceReachability(
+    val state: ReachabilityState,
+    val label: String,
+    val subtitle: String
+)
+
+private fun resolveReachability(device: ManagedDevice, nowMs: Long): DeviceReachability {
+    if (DeviceStatus.fromRaw(device.status) == DeviceStatus.DISCONNECTED || !device.paired) {
+        return DeviceReachability(ReachabilityState.DISCONNECTED, "DISCONNECTED", "Disconnected manually")
+    }
+    val lastMs = device.lastActiveAt?.toDate()?.time ?: 0L
+    if (lastMs <= 0L) {
+        return if (DeviceStatus.fromRaw(device.status) == DeviceStatus.ONLINE) {
+            DeviceReachability(ReachabilityState.ONLINE, "ONLINE", "Active")
+        } else {
+            DeviceReachability(ReachabilityState.LOST, "CONNECTION LOST", "Never synced")
+        }
+    }
+    val ageSec = ((nowMs - lastMs) / 1000L).coerceAtLeast(0L)
+    val ageText = when {
+        ageSec < 60L -> "${ageSec}s ago"
+        ageSec < 3600L -> "${ageSec / 60L}m ago"
+        ageSec < 86400L -> "${ageSec / 3600L}h ago"
+        else -> "${ageSec / 86400L}d ago"
+    }
+    return when {
+        DeviceStatus.fromRaw(device.status) == DeviceStatus.OFFLINE ->
+            DeviceReachability(ReachabilityState.LOST, "CONNECTION LOST", "Last seen $ageText")
+        ageSec <= 75L ->
+            DeviceReachability(ReachabilityState.ONLINE, "ONLINE", "Live • $ageText")
+        ageSec <= 180L ->
+            DeviceReachability(ReachabilityState.DELAYED, "UNSTABLE", "Delayed • last seen $ageText")
+        else ->
+            DeviceReachability(ReachabilityState.LOST, "CONNECTION LOST", "No signal • last seen $ageText")
+    }
+}
+
 @Composable
 private fun DeviceTelemetryCard(
     device: ManagedDevice,
+    nowMs: Long,
     isCurrentDevice: Boolean,
     onQuickCommand: (ManagedDevice, CommandType, String) -> Unit,
     onDisconnect: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
 
-    val statusColor = when (DeviceStatus.fromRaw(device.status)) {
-        DeviceStatus.ONLINE -> MaterialTheme.colorScheme.secondary
-        DeviceStatus.PENDING -> MaterialTheme.colorScheme.tertiary
-        DeviceStatus.DISCONNECTED -> MaterialTheme.colorScheme.error
-        DeviceStatus.OFFLINE -> MaterialTheme.colorScheme.onSurfaceVariant
+    val reachability = resolveReachability(device, nowMs)
+    val statusColor = when (reachability.state) {
+        ReachabilityState.ONLINE -> MaterialTheme.colorScheme.secondary
+        ReachabilityState.DELAYED -> MaterialTheme.colorScheme.tertiary
+        ReachabilityState.LOST, ReachabilityState.DISCONNECTED -> MaterialTheme.colorScheme.error
     }
 
     val netIcon = when (NetworkKind.fromRaw(device.networkType)) {
@@ -509,15 +608,59 @@ private fun DeviceTelemetryCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        StatusBadge(label = device.status, color = statusColor)
+                        StatusBadge(label = reachability.label, color = statusColor)
                         Text(
-                            text = formatTimestampShort(device.lastActiveAt),
+                            text = reachability.subtitle,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
                 HealthRingGauge(score = device.healthScore.toInt(), size = 60.dp, strokeWidth = 5.dp)
+            }
+
+            // Connection Lost / Unstable Banner per target device
+            if (reachability.state == ReachabilityState.LOST || reachability.state == ReachabilityState.DELAYED) {
+                val isLost = reachability.state == ReachabilityState.LOST
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isLost) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, if (isLost) MaterialTheme.colorScheme.error.copy(alpha = 0.7f) else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WifiOff,
+                                contentDescription = reachability.label,
+                                tint = if (isLost) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (isLost) {
+                                    "Connection lost (${reachability.subtitle}). Waiting for phone or Mobile Data."
+                                } else {
+                                    "Slow Mobile Data / delayed response (${reachability.subtitle})."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isLost) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        TextButton(onClick = { onQuickCommand(device, CommandType.REFRESH_TELEMETRY, "Reconnect ping") }) {
+                            Text("Ping", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
             }
 
             // Active Session Visible Warning Indicator

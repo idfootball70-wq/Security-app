@@ -45,6 +45,7 @@ import com.example.data.local.AppPreferences
 import com.example.data.model.CommandType
 import com.example.data.model.DeviceRole
 import com.example.data.model.DeviceStatus
+import com.example.data.model.NetworkKind
 import com.example.data.model.RemoteCommand
 import com.example.data.repository.GuardLinkRepository
 import com.example.device.DeviceTelemetryCollector
@@ -61,14 +62,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -99,8 +103,11 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
 
     private var commandListenerJob: Job? = null
     private var networkListenerJob: Job? = null
+    private var heartbeatJob: Job? = null
     private var listeningForUid: String = ""
     private var lastServiceAutoSyncMs = 0L
+    private var lastNetworkKind: NetworkKind = NetworkKind.OFFLINE
+    private var wasNetworkConnected: Boolean = false
     private var cameraProvider: ProcessCameraProvider? = null
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -137,6 +144,8 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                 commandListenerJob = null
                 networkListenerJob?.cancel()
                 networkListenerJob = null
+                heartbeatJob?.cancel()
+                heartbeatJob = null
                 listeningForUid = ""
                 unbindCamera()
                 teardownScreenCapture()
@@ -296,41 +305,101 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
 
     /**
      * Watches Wi-Fi and Mobile Data connectivity inside the foreground service so
-     * immediately after a reboot (or returning online), telemetry syncs and the
-     * command listener reattaches automatically without opening the app UI.
+     * immediately after a reboot (or returning online / switching Wi-Fi <-> Mobile Data),
+     * Firestore resets any stale carrier NAT socket, telemetry syncs, and the command
+     * listener reattaches automatically without opening the app UI.
      */
     private fun ensureBackgroundNetworkSync() {
-        if (networkListenerJob?.isActive == true) return
-        networkListenerJob = serviceScope.launch {
-            networkMonitor.observeNetworkStatus()
-                .catch { /* Keep service alive on transient callback errors */ }
-                .collect { status ->
-                    if (!status.connected) return@collect
-                    if (Firebase.auth.currentUser == null) return@collect
-                    val mode = prefs.operatingModeFlow.first()
-                    if (mode != DeviceRole.MANAGED.name) return@collect
-                    val pairing = prefs.persistentPairingFlow.first()
-                    if (!pairing.autoReconnectEnabled) return@collect
+        if (networkListenerJob?.isActive != true) {
+            networkListenerJob = serviceScope.launch {
+                networkMonitor.observeNetworkStatus()
+                    .catch { /* Keep service alive on transient callback errors */ }
+                    .collect { status ->
+                        val transportChanged = wasNetworkConnected &&
+                            status.connected &&
+                            lastNetworkKind != status.kind
+                        val recoveredFromOffline = !wasNetworkConnected && status.connected
+                        wasNetworkConnected = status.connected
+                        lastNetworkKind = status.kind
 
-                    ensureBackgroundCommandListener()
+                        if (!status.connected) return@collect
+                        if (Firebase.auth.currentUser == null) return@collect
+                        val mode = prefs.operatingModeFlow.first()
+                        if (mode != DeviceRole.MANAGED.name) return@collect
+                        val pairing = prefs.persistentPairingFlow.first()
+                        if (!pairing.autoReconnectEnabled) return@collect
 
-                    val now = System.currentTimeMillis()
-                    if (now - lastServiceAutoSyncMs < SERVICE_AUTO_SYNC_DEBOUNCE_MS) return@collect
-                    lastServiceAutoSyncMs = now
+                        if (transportChanged) {
+                            // Force a fresh gRPC socket when switching between Wi-Fi and Mobile Data
+                            repository.resetNetworkChannel()
+                            ensureBackgroundCommandListener(forceRestart = true)
+                        } else if (recoveredFromOffline) {
+                            repository.ensureNetworkEnabled()
+                            ensureBackgroundCommandListener(forceRestart = true)
+                        } else {
+                            ensureBackgroundCommandListener()
+                        }
 
-                    try {
-                        val deviceId = prefs.getOrCreateDeviceId()
-                        val snap = telemetryCollector.collect(includeLocation = false)
-                        repository.upsertCurrentDevice(
-                            deviceId = deviceId,
-                            telemetry = snap,
-                            paired = true,
-                            status = DeviceStatus.ONLINE
-                        )
-                    } catch (_: Exception) {
-                        // Will retry on next connectivity change
+                        val now = System.currentTimeMillis()
+                        if (now - lastServiceAutoSyncMs < SERVICE_AUTO_SYNC_DEBOUNCE_MS && !recoveredFromOffline && !transportChanged) {
+                            return@collect
+                        }
+                        lastServiceAutoSyncMs = now
+
+                        try {
+                            val deviceId = prefs.getOrCreateDeviceId()
+                            val snap = telemetryCollector.collect(includeLocation = false)
+                            withTimeoutOrNull(10_000L) {
+                                repository.upsertCurrentDevice(
+                                    deviceId = deviceId,
+                                    telemetry = snap,
+                                    paired = true,
+                                    status = DeviceStatus.ONLINE
+                                )
+                            }
+                        } catch (_: Exception) {
+                            // Heartbeat loop will retry shortly
+                        }
                     }
+            }
+        }
+        ensureHeartbeatLoop()
+    }
+
+    /**
+     * Lightweight heartbeat every 30s (retries every 12s when a cellular request fails)
+     * so the Admin Panel detects real connection loss within ~1–3 minutes instead of
+     * showing stale ONLINE status forever.
+     */
+    private fun ensureHeartbeatLoop() {
+        if (heartbeatJob?.isActive == true) return
+        heartbeatJob = serviceScope.launch {
+            while (isActive) {
+                var ok = false
+                try {
+                    val net = networkMonitor.currentStatus()
+                    if (net.connected && Firebase.auth.currentUser != null) {
+                        val mode = prefs.operatingModeFlow.first()
+                        val pairing = prefs.persistentPairingFlow.first()
+                        if (mode == DeviceRole.MANAGED.name && pairing.autoReconnectEnabled) {
+                            val deviceId = prefs.getOrCreateDeviceId()
+                            val snap = telemetryCollector.collect(includeLocation = false)
+                            val res = withTimeoutOrNull(10_000L) {
+                                repository.sendDeviceHeartbeat(deviceId, snap)
+                            }
+                            ok = res?.isSuccess == true
+                            if (!ok) {
+                                repository.ensureNetworkEnabled()
+                            } else {
+                                ensureBackgroundCommandListener()
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    ok = false
                 }
+                delay(if (ok) HEARTBEAT_INTERVAL_MS else HEARTBEAT_RETRY_MS)
+            }
         }
     }
 
@@ -339,9 +408,9 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
      * or swipes SafeLink away from the Recents screen (as long as the visible foreground
      * service notification remains active).
      */
-    private fun ensureBackgroundCommandListener() {
+    private fun ensureBackgroundCommandListener(forceRestart: Boolean = false) {
         val currentUid = Firebase.auth.currentUser?.uid ?: return
-        if (commandListenerJob?.isActive == true && listeningForUid == currentUid) return
+        if (!forceRestart && commandListenerJob?.isActive == true && listeningForUid == currentUid) return
         listeningForUid = currentUid
         commandListenerJob?.cancel()
         commandListenerJob = serviceScope.launch {
@@ -667,15 +736,17 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
 
     private fun processFrame(imageProxy: ImageProxy, facing: String, mirrorHorizontal: Boolean) {
         try {
+            val isCellular = lastNetworkKind == NetworkKind.CELLULAR
+            val interval = if (isCellular) LIVE_FRAME_INTERVAL_CELLULAR_MS else LIVE_FRAME_INTERVAL_MS
             val now = System.currentTimeMillis()
             val prev = lastFrameMs.get()
-            if (now - prev >= LIVE_FRAME_INTERVAL_MS && lastFrameMs.compareAndSet(prev, now)) {
+            if (now - prev >= interval && lastFrameMs.compareAndSet(prev, now)) {
                 val ownerUid = activeOwnerUid
                 val deviceId = activeDeviceId
                 if (ownerUid.isBlank() || deviceId.isBlank()) return
                 if (!isUploadingFrame.compareAndSet(false, true)) return
 
-                val jpeg = imageProxyToJpeg(imageProxy, mirrorHorizontal)
+                val jpeg = imageProxyToJpeg(imageProxy, mirrorHorizontal, isCellular)
                 if (jpeg == null || jpeg.size > MAX_JPEG_BYTES) {
                     isUploadingFrame.set(false)
                     return
@@ -686,7 +757,9 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                         val packed = withContext(Dispatchers.Default) {
                             CryptoManager.encryptBytesToPacked(jpeg, ownerUid)
                         }
-                        repository.publishLiveCameraFrame(deviceId, facing, packed, seq)
+                        withTimeoutOrNull(UPLOAD_TIMEOUT_MS) {
+                            repository.publishLiveCameraFrame(deviceId, facing, packed, seq)
+                        }
                         _sessionState.value = _sessionState.value.copy(
                             cameraActive = true,
                             cameraFacing = facing,
@@ -705,15 +778,21 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
         }
     }
 
-    private fun imageProxyToJpeg(image: ImageProxy, mirrorHorizontal: Boolean): ByteArray? {
+    private fun imageProxyToJpeg(
+        image: ImageProxy,
+        mirrorHorizontal: Boolean,
+        isCellular: Boolean = false
+    ): ByteArray? {
         val rawBitmap = try {
             image.toBitmap()
         } catch (_: Exception) {
             return null
         }
 
+        val targetMaxDim = if (isCellular) LIVE_MAX_DIMENSION_CELLULAR else LIVE_MAX_DIMENSION
+        val quality = if (isCellular) LIVE_JPEG_QUALITY_CELLULAR else LIVE_JPEG_QUALITY
         val maxDim = maxOf(rawBitmap.width, rawBitmap.height)
-        val scale = if (maxDim > LIVE_MAX_DIMENSION) LIVE_MAX_DIMENSION.toFloat() / maxDim else 1f
+        val scale = if (maxDim > targetMaxDim) targetMaxDim.toFloat() / maxDim else 1f
         val matrix = Matrix().apply {
             if (scale < 1f) postScale(scale, scale)
             if (mirrorHorizontal) postScale(-1f, 1f)
@@ -729,7 +808,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
         if (transformed != rawBitmap) rawBitmap.recycle()
 
         val out = ByteArrayOutputStream()
-        transformed.compress(Bitmap.CompressFormat.JPEG, LIVE_JPEG_QUALITY, out)
+        transformed.compress(Bitmap.CompressFormat.JPEG, quality, out)
         transformed.recycle()
         return out.toByteArray()
     }
@@ -837,9 +916,11 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
         } ?: return
 
         try {
+            val isCellular = lastNetworkKind == NetworkKind.CELLULAR
+            val interval = if (isCellular) SCREEN_FRAME_INTERVAL_CELLULAR_MS else SCREEN_FRAME_INTERVAL_MS
             val now = System.currentTimeMillis()
             val prev = lastScreenFrameMs.get()
-            if (now - prev >= SCREEN_FRAME_INTERVAL_MS && lastScreenFrameMs.compareAndSet(prev, now)) {
+            if (now - prev >= interval && lastScreenFrameMs.compareAndSet(prev, now)) {
                 val ownerUid = activeOwnerUid
                 val deviceId = activeDeviceId
                 if (ownerUid.isBlank() || deviceId.isBlank()) return
@@ -869,11 +950,13 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                 }
 
                 val out = ByteArrayOutputStream()
-                finalBmp.compress(Bitmap.CompressFormat.JPEG, SCREEN_JPEG_QUALITY, out)
+                val quality = if (isCellular) SCREEN_JPEG_QUALITY_CELLULAR else SCREEN_JPEG_QUALITY
+                finalBmp.compress(Bitmap.CompressFormat.JPEG, quality, out)
                 var jpeg = out.toByteArray()
-                if (jpeg.size > MAX_SCREEN_JPEG_BYTES) {
+                val maxBytes = if (isCellular) MAX_SCREEN_JPEG_BYTES_CELLULAR else MAX_SCREEN_JPEG_BYTES
+                if (jpeg.size > maxBytes) {
                     out.reset()
-                    finalBmp.compress(Bitmap.CompressFormat.JPEG, 42, out)
+                    finalBmp.compress(Bitmap.CompressFormat.JPEG, 38, out)
                     jpeg = out.toByteArray()
                 }
                 finalBmp.recycle()
@@ -889,7 +972,9 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
                         val packed = withContext(Dispatchers.Default) {
                             CryptoManager.encryptBytesToPacked(jpeg, ownerUid)
                         }
-                        repository.publishLiveScreenFrame(deviceId, packed, seq)
+                        withTimeoutOrNull(UPLOAD_TIMEOUT_MS) {
+                            repository.publishLiveScreenFrame(deviceId, packed, seq)
+                        }
                         _sessionState.value = _sessionState.value.copy(
                             screenSharingActive = true,
                             frameCount = seq
@@ -1038,6 +1123,7 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
     override fun onDestroy() {
         commandListenerJob?.cancel()
         networkListenerJob?.cancel()
+        heartbeatJob?.cancel()
         unbindCamera()
         teardownScreenCapture()
         analysisExecutor.shutdownNow()
@@ -1065,14 +1151,24 @@ class GuardLinkForegroundService : Service(), LifecycleOwner {
         const val EXTRA_PROJECTION_DATA = "extra_projection_data"
 
         private const val LIVE_FRAME_INTERVAL_MS = 650L
+        private const val LIVE_FRAME_INTERVAL_CELLULAR_MS = 1100L
         private const val LIVE_MAX_DIMENSION = 480
+        private const val LIVE_MAX_DIMENSION_CELLULAR = 360
         private const val LIVE_JPEG_QUALITY = 52
+        private const val LIVE_JPEG_QUALITY_CELLULAR = 42
         private const val MAX_JPEG_BYTES = 125_000
 
         private const val SCREEN_FRAME_INTERVAL_MS = 900L
+        private const val SCREEN_FRAME_INTERVAL_CELLULAR_MS = 1400L
         private const val SCREEN_MAX_DIMENSION = 720
         private const val SCREEN_JPEG_QUALITY = 60
+        private const val SCREEN_JPEG_QUALITY_CELLULAR = 45
         private const val MAX_SCREEN_JPEG_BYTES = 260_000
+        private const val MAX_SCREEN_JPEG_BYTES_CELLULAR = 140_000
+
+        private const val UPLOAD_TIMEOUT_MS = 8_000L
+        private const val HEARTBEAT_INTERVAL_MS = 30_000L
+        private const val HEARTBEAT_RETRY_MS = 12_000L
         private const val SERVICE_AUTO_SYNC_DEBOUNCE_MS = 15_000L
 
         private val claimedCommandIds = ConcurrentHashMap.newKeySet<String>()

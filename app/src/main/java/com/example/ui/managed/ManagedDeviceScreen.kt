@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -319,6 +320,57 @@ fun ManagedDeviceScreen(
                 }
             }
 
+            // Connection Lost / Unstable Banner
+            item {
+                AnimatedVisibility(visible = !liveNetworkStatus.connected || !liveNetworkStatus.validated) {
+                    val isHardOffline = !liveNetworkStatus.connected
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isHardOffline) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, if (isHardOffline) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary),
+                        modifier = Modifier.fillMaxWidth().testTag("managed_connection_lost_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WifiOff,
+                                    contentDescription = "Connection lost",
+                                    tint = if (isHardOffline) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
+                                )
+                                Column {
+                                    Text(
+                                        text = if (isHardOffline) "CONNECTION LOST" else "CONNECTION UNSTABLE",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isHardOffline) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (isHardOffline) {
+                                            "No Internet. SafeLink will auto-reconnect when Mobile Data or Wi-Fi returns."
+                                        } else {
+                                            liveNetworkStatus.detail
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isHardOffline) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            TextButton(onClick = { onSyncTelemetry(false) }) {
+                                Text("Retry", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+            }
+
             // Ring Alert Stop Control (live session safety indicator runs via status bar notification)
             item {
                 AnimatedVisibility(visible = isAlertSoundPlaying) {
@@ -571,6 +623,34 @@ fun ManagedDeviceScreen(
                                 maxLines = 1,
                                 softWrap = false
                             )
+                        }
+                        if (liveNetworkStatus.dataSaverBlocked) {
+                            OutlinedButton(
+                                onClick = {
+                                    val dataIntent = Intent(Settings.ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS).apply {
+                                        data = Uri.fromParts("package", context.packageName, null)
+                                    }
+                                    val fallbackAppInfo = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                        data = Uri.fromParts("package", context.packageName, null)
+                                    }
+                                    try {
+                                        context.startActivity(dataIntent)
+                                    } catch (_: Exception) {
+                                        try {
+                                            context.startActivity(fallbackAppInfo)
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f)),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("allow_unrestricted_data_button")
+                            ) {
+                                Icon(Icons.Rounded.WifiOff, contentDescription = "Allow Mobile Data", modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Allow Unrestricted Mobile Data", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }

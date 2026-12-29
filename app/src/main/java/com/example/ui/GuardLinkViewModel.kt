@@ -86,6 +86,8 @@ class GuardLinkViewModel(
     private val handledCommandIds = mutableSetOf<String>()
     private val isUploadingFrame = AtomicBoolean(false)
     private var lastAutoSyncAtMs = 0L
+    private var vmWasConnected = false
+    private var vmLastNetworkKind = com.example.data.model.NetworkKind.OFFLINE
 
     val darkTheme: StateFlow<Boolean> = prefs.darkThemeFlow.stateIn(
         scope = viewModelScope,
@@ -195,14 +197,24 @@ class GuardLinkViewModel(
                 }
             }
         }
-        // Auto-pair & auto-reconnect whenever Wi-Fi or Mobile Data connects
+        // Auto-pair & auto-reconnect whenever Wi-Fi or Mobile Data connects or switches transport
         viewModelScope.launch {
             networkStatus.collect { net ->
+                val transportChanged = vmWasConnected && net.connected && vmLastNetworkKind != net.kind
+                val recoveredFromOffline = !vmWasConnected && net.connected
+                vmWasConnected = net.connected
+                vmLastNetworkKind = net.kind
+
                 if (!net.connected) return@collect
+                if (transportChanged) {
+                    repository.resetNetworkChannel()
+                } else if (recoveredFromOffline) {
+                    repository.ensureNetworkEnabled()
+                }
                 val stored = prefs.persistentPairingFlow.first()
                 if (!stored.autoReconnectEnabled) return@collect
                 val now = System.currentTimeMillis()
-                if (now - lastAutoSyncAtMs < AUTO_SYNC_DEBOUNCE_MS) return@collect
+                if (now - lastAutoSyncAtMs < AUTO_SYNC_DEBOUNCE_MS && !transportChanged && !recoveredFromOffline) return@collect
                 if (_selectedMode.value != null) {
                     lastAutoSyncAtMs = now
                     syncCurrentDeviceTelemetry(

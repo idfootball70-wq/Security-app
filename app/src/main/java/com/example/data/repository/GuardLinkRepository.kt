@@ -331,6 +331,64 @@ class GuardLinkRepository(
         }
     }
 
+    suspend fun sendDeviceHeartbeat(
+        deviceId: String,
+        telemetry: DeviceTelemetrySnapshot
+    ): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/devices/$deviceId"
+        return try {
+            val uid = requireUserId()
+            val ref = userDoc(uid).collection("devices").document(deviceId)
+            path = ref.path
+            ref.update(
+                mapOf(
+                    "status" to DeviceStatus.ONLINE.name,
+                    "networkType" to telemetry.networkType.name,
+                    "networkDetail" to telemetry.networkDetail.take(120),
+                    "batteryPercent" to telemetry.batteryPercent,
+                    "charging" to telemetry.charging,
+                    "lastActiveAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // If device doc doesn't exist yet or transient error, fall back to full upsert on next sync
+            upsertCurrentDevice(
+                deviceId = deviceId,
+                telemetry = telemetry,
+                paired = true,
+                status = DeviceStatus.ONLINE
+            )
+        }
+    }
+
+    suspend fun resetNetworkChannel() {
+        try {
+            kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+                db.disableNetwork().await()
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                db.enableNetwork().await()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun ensureNetworkEnabled() {
+        try {
+            kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                db.enableNetwork().await()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     suspend fun updateDeviceFlags(
         deviceId: String,
         deviceName: String,
