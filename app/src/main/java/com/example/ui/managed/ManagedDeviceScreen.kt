@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
@@ -133,6 +134,9 @@ fun ManagedDeviceScreen(
     onRevokeSharedFolder: () -> Unit,
     onRevokeTrustedCommand: (String) -> Unit,
     onClearAllTrustedCommands: () -> Unit,
+    pairingBusy: Boolean = false,
+    pairingFeedback: Pair<Boolean, String>? = null,
+    onClearPairingFeedback: () -> Unit = {},
     onVerifyPairingCode: (String) -> Unit,
     onUpdateConsent: (field: String, enabled: Boolean) -> Unit,
     onStartCameraSession: (facing: String) -> Unit,
@@ -732,24 +736,49 @@ fun ManagedDeviceScreen(
                             Icon(Icons.Rounded.QrCode2, null, tint = MaterialTheme.colorScheme.primary)
                             Text("Optional: Manual Pairing Code", style = MaterialTheme.typography.titleSmall)
                         }
+                        LaunchedEffect(pairingFeedback) {
+                            if (pairingFeedback?.first == true) {
+                                pairingCode = ""
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             OutlinedTextField(
                                 value = pairingCode,
-                                onValueChange = { if (it.length <= 8) pairingCode = it.uppercase() },
+                                onValueChange = { raw ->
+                                    val filtered = raw.uppercase().filter { it.isLetterOrDigit() || it == '-' || it == ' ' }.take(12)
+                                    pairingCode = filtered
+                                    if (pairingFeedback != null) onClearPairingFeedback()
+                                },
                                 label = { Text("6-char code from Admin") },
                                 singleLine = true,
+                                enabled = !pairingBusy,
                                 modifier = Modifier.weight(1f).testTag("pairing_code_input")
                             )
                             Button(
                                 onClick = {
                                     onVerifyPairingCode(pairingCode)
-                                    pairingCode = ""
                                 },
-                                enabled = pairingCode.length >= 6,
+                                enabled = !pairingBusy && pairingCode.count { it.isLetterOrDigit() } >= 6,
                                 modifier = Modifier.testTag("verify_pairing_button")
                             ) {
-                                Text("Pair")
+                                if (pairingBusy) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                } else {
+                                    Text("Pair")
+                                }
                             }
+                        }
+                        pairingFeedback?.let { (ok, message) ->
+                            Text(
+                                text = message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (ok) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("pairing_feedback_text")
+                            )
                         }
                     }
                 }

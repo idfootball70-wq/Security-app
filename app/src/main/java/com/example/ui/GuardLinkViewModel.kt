@@ -83,6 +83,12 @@ class GuardLinkViewModel(
     private val _remoteScreenShareRequest = MutableStateFlow(false)
     val remoteScreenShareRequest: StateFlow<Boolean> = _remoteScreenShareRequest.asStateFlow()
 
+    private val _pairingBusy = MutableStateFlow(false)
+    val pairingBusy: StateFlow<Boolean> = _pairingBusy.asStateFlow()
+
+    private val _pairingFeedback = MutableStateFlow<Pair<Boolean, String>?>(null)
+    val pairingFeedback: StateFlow<Pair<Boolean, String>?> = _pairingFeedback.asStateFlow()
+
     private val handledCommandIds = mutableSetOf<String>()
     private val isUploadingFrame = AtomicBoolean(false)
     private var lastAutoSyncAtMs = 0L
@@ -468,16 +474,46 @@ class GuardLinkViewModel(
         }
     }
 
+    fun clearPairingFeedback() {
+        _pairingFeedback.value = null
+    }
+
     fun verifyPairingCodeOnManagedDevice(code: String) {
+        if (_pairingBusy.value) return
         viewModelScope.launch {
-            val deviceId = _localDeviceId.value.ifBlank { prefs.getOrCreateDeviceId().also { _localDeviceId.value = it } }
-            val snap = telemetryCollector.collect()
-            repository.verifyAndApprovePairingCode(code, deviceId, snap.deviceName, snap.model)
-                .onSuccess {
-                    syncCurrentDeviceTelemetry(includeLocation = false)
-                    _events.tryEmit("Device paired with Admin Panel")
+            _pairingBusy.value = true
+            _pairingFeedback.value = null
+            try {
+                val deviceId = _localDeviceId.value.ifBlank { prefs.getOrCreateDeviceId().also { _localDeviceId.value = it } }
+                val snap = telemetryCollector.collect()
+                val pairResult = repository.verifyAndApprovePairingCode(code, deviceId, snap.deviceName, snap.model)
+                pairResult.onSuccess {
+                    prefs.markPermanentlyPaired(currentUserId, ownerEmail)
+                    val enrollResult = repository.upsertCurrentDevice(
+                        deviceId = deviceId,
+                        telemetry = snap,
+                        paired = true,
+                        status = DeviceStatus.ONLINE
+                    )
+                    if (prefs.monitoringNotificationsEnabledFlow.first()) {
+                        GuardLinkForegroundService.startMonitor(appContext, "DevicePulse Managed Device Active")
+                    }
+                    enrollResult.onSuccess {
+                        _pairingFeedback.value = true to "Paired with Admin Panel (${snap.deviceName})"
+                        _events.tryEmit("Device paired with Admin Panel")
+                    }.onFailure { enrollErr ->
+                        val msg = enrollErr.localizedMessage ?: "Code approved, but device sync failed. Tap Sync Now."
+                        _pairingFeedback.value = false to msg
+                        _events.tryEmit(msg)
+                    }
+                }.onFailure { err ->
+                    val msg = err.localizedMessage ?: "Pairing failed"
+                    _pairingFeedback.value = false to msg
+                    _events.tryEmit(msg)
                 }
-                .onFailure { _events.tryEmit(it.localizedMessage ?: "Pairing failed") }
+            } finally {
+                _pairingBusy.value = false
+            }
         }
     }
 

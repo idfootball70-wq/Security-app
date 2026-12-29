@@ -26,6 +26,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 
 class GuardLinkRepository(
     private val db: FirebaseFirestore
@@ -94,17 +96,40 @@ class GuardLinkRepository(
                 .snapshots()
                 .map { snap ->
                     val all = snap.toObjects(ManagedDevice::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    // Always merge repeated connections of the same device name into one single session entry.
-                    all.groupBy { deviceSessionKey(it) }
-                        .values
-                        .map { group ->
-                            group.sortedWith(
-                                compareByDescending<ManagedDevice> { it.lastActiveAt?.seconds ?: 0L }
-                                    .thenByDescending { it.status == DeviceStatus.ONLINE.name }
-                                    .thenByDescending { it.paired }
-                            ).first()
+                        .sortedWith(
+                            compareByDescending<ManagedDevice> { it.lastActiveAt?.seconds ?: 0L }
+                                .thenByDescending { it.status == DeviceStatus.ONLINE.name }
+                                .thenByDescending { it.paired }
+                        )
+                    // Keep repeated connections of the same physical device merged into one session,
+                    // while NEVER hiding a second distinct device/emulator that is actively online too.
+                    val kept = mutableListOf<ManagedDevice>()
+                    for (candidate in all) {
+                        val key = deviceSessionKey(candidate)
+                        val isGenericName = key == "android device" || key == "android emulator"
+                        val existingSame = kept.firstOrNull { existing ->
+                            deviceSessionKey(existing) == key
                         }
-                        .sortedByDescending { it.lastActiveAt?.seconds ?: 0L }
+                        if (existingSame == null) {
+                            kept.add(candidate)
+                        } else {
+                            val existingSec = existingSame.lastActiveAt?.seconds ?: 0L
+                            val candidateSec = candidate.lastActiveAt?.seconds ?: 0L
+                            val bothRecentlyActive = existingSame.status == DeviceStatus.ONLINE.name &&
+                                candidate.status == DeviceStatus.ONLINE.name &&
+                                kotlin.math.abs(existingSec - candidateSec) <= 180L
+                            val distinctIds = existingSame.id != candidate.id
+                            if (distinctIds && (bothRecentlyActive || isGenericName)) {
+                                // Only collapse duplicate generic emulator/device rows if candidate is stale (> 10 min older)
+                                val staleGap = existingSec - candidateSec
+                                if (!isGenericName || staleGap <= 600L || candidate.status == DeviceStatus.ONLINE.name) {
+                                    kept.add(candidate)
+                                }
+                            }
+                            // Otherwise candidate is an older stale duplicate of the same device name -> merged!
+                        }
+                    }
+                    kept
                 }
                 .catch { error -> logFlowError(error, OperationType.LIST, path, uid); throw error }
         )
@@ -202,10 +227,19 @@ class GuardLinkRepository(
         return try {
             val uid = requireUserId()
             val ref = userDoc(uid)
-            val existing = ref.get().await()
+            val existing = try {
+                withTimeoutOrNull(6_000L) { ref.get(Source.SERVER).await() }
+                    ?: ref.get().await()
+            } catch (_: Exception) {
+                ref.get().await()
+            }
             val user = auth.currentUser
             val displayName = (user?.displayName?.takeIf { it.isNotBlank() } ?: user?.email?.substringBefore("@") ?: "Owner").take(120)
             val email = user?.email?.take(200) ?: ""
+            val updateOnlyMap = mapOf(
+                "preferredMode" to preferredMode.name,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
             if (!existing.exists()) {
                 val payload = mapOf(
                     "userId" to uid,
@@ -217,14 +251,19 @@ class GuardLinkRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
-                ref.set(payload).await()
+                try {
+                    ref.set(payload).await()
+                } catch (setErr: FirebaseFirestoreException) {
+                    if (setErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                        setErr.code == FirebaseFirestoreException.Code.ALREADY_EXISTS
+                    ) {
+                        ref.update(updateOnlyMap).await()
+                    } else {
+                        throw setErr
+                    }
+                }
             } else {
-                ref.update(
-                    mapOf(
-                        "preferredMode" to preferredMode.name,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                ref.update(updateOnlyMap).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -296,25 +335,44 @@ class GuardLinkRepository(
             val devicesCol = userDoc(uid).collection("devices")
             val ref = devicesCol.document(deviceId)
             path = ref.path
-            val snap = ref.get().await()
+            val snap = try {
+                withTimeoutOrNull(6_000L) { ref.get(Source.SERVER).await() }
+                    ?: ref.get().await()
+            } catch (_: Exception) {
+                ref.get().await()
+            }
 
-            // Merge & clean up any stale duplicate docs for the exact same device name (e.g. from older installs)
+            // Merge & clean up ONLY stale duplicate docs for the exact same physical device name
+            // (never delete another phone/emulator that is currently actively ONLINE!)
             val targetKey = deviceSessionKey(telemetry.deviceName, telemetry.model, deviceId)
+            val isGenericName = targetKey == "android device" || targetKey == "android emulator"
             var inheritedLocationConsent = false
             var inheritedCameraConsent = false
             var inheritedScreenConsent = false
             var inheritedClipboardConsent = false
-            val duplicateDocs = try {
-                devicesCol.get().await().documents.filter { doc ->
-                    doc.id != deviceId &&
-                        deviceSessionKey(
+            val nowSec = System.currentTimeMillis() / 1000L
+            val duplicateDocs = if (isGenericName) {
+                emptyList()
+            } else {
+                try {
+                    devicesCol.get().await().documents.filter { doc ->
+                        if (doc.id == deviceId) return@filter false
+                        val sameName = deviceSessionKey(
                             doc.getString("deviceName").orEmpty(),
                             doc.getString("model").orEmpty(),
                             doc.id
                         ) == targetKey
+                        if (!sameName) return@filter false
+                        val docStatus = doc.getString("status").orEmpty()
+                        val docLastSec = doc.getTimestamp("lastActiveAt")?.seconds ?: 0L
+                        val isStale = docStatus != DeviceStatus.ONLINE.name || (nowSec - docLastSec) > 180L
+                        val docVersion = doc.getString("appVersion").orEmpty()
+                        val isLegacyInstall = docVersion.isBlank() || docVersion == "1.0"
+                        isStale || isLegacyInstall
+                    }
+                } catch (_: Exception) {
+                    emptyList()
                 }
-            } catch (_: Exception) {
-                emptyList()
             }
             duplicateDocs.forEach { dup ->
                 if (dup.getBoolean("locationConsent") == true) inheritedLocationConsent = true
@@ -365,29 +423,43 @@ class GuardLinkRepository(
             if (screenSharingActive != null) baseMap["screenSharingActive"] = screenSharingActive
 
             if (!snap.exists()) {
-                baseMap.putIfAbsent("locationConsent", inheritedLocationConsent)
-                baseMap.putIfAbsent("cameraConsent", inheritedCameraConsent)
-                baseMap.putIfAbsent("screenConsent", inheritedScreenConsent)
-                baseMap.putIfAbsent("clipboardConsent", inheritedClipboardConsent)
-                baseMap.putIfAbsent("cameraActive", false)
-                baseMap.putIfAbsent("screenSharingActive", false)
-                baseMap["createdAt"] = FieldValue.serverTimestamp()
-                ref.set(baseMap).await()
-                appendAuditLog(
-                    deviceId = deviceId,
-                    deviceName = telemetry.deviceName,
-                    action = if (duplicateDocs.isNotEmpty()) "DEVICE_SESSION_MERGED" else "DEVICE_REGISTERED",
-                    actor = auth.currentUser?.displayName ?: "Owner",
-                    severity = "INFO",
-                    details = if (duplicateDocs.isNotEmpty()) {
-                        "Merged ${duplicateDocs.size} previous session(s) into ${telemetry.deviceName}"
+                val createMap = baseMap.toMutableMap().apply {
+                    putIfAbsent("locationConsent", inheritedLocationConsent)
+                    putIfAbsent("cameraConsent", inheritedCameraConsent)
+                    putIfAbsent("screenConsent", inheritedScreenConsent)
+                    putIfAbsent("clipboardConsent", inheritedClipboardConsent)
+                    putIfAbsent("cameraActive", false)
+                    putIfAbsent("screenSharingActive", false)
+                    put("createdAt", FieldValue.serverTimestamp())
+                }
+                try {
+                    ref.set(createMap).await()
+                    appendAuditLog(
+                        deviceId = deviceId,
+                        deviceName = telemetry.deviceName,
+                        action = if (duplicateDocs.isNotEmpty()) "DEVICE_SESSION_MERGED" else "DEVICE_REGISTERED",
+                        actor = auth.currentUser?.displayName ?: "Owner",
+                        severity = "INFO",
+                        details = if (duplicateDocs.isNotEmpty()) {
+                            "Merged ${duplicateDocs.size} previous session(s) into ${telemetry.deviceName}"
+                        } else {
+                            "Enrolled real hardware telemetry (Android ${telemetry.androidVersion})"
+                        }
+                    )
+                } catch (setErr: FirebaseFirestoreException) {
+                    // Server doc already exists with an older createdAt -> update safely without overwriting createdAt!
+                    if (setErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                        setErr.code == FirebaseFirestoreException.Code.ALREADY_EXISTS
+                    ) {
+                        val updateMap = baseMap.toMutableMap().apply { remove("userId") }
+                        ref.update(updateMap).await()
                     } else {
-                        "Enrolled real hardware telemetry (Android ${telemetry.androidVersion})"
+                        throw setErr
                     }
-                )
+                }
             } else {
-                baseMap.remove("userId")
-                ref.update(baseMap).await()
+                val updateMap = baseMap.toMutableMap().apply { remove("userId") }
+                ref.update(updateMap).await()
             }
 
             // Delete merged stale duplicate docs so Device Manager always displays one session per device
@@ -551,6 +623,20 @@ class GuardLinkRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            if (newStatus == "APPROVED" && pairing.targetDeviceId.isNotBlank()) {
+                try {
+                    userDoc(uid).collection("devices").document(pairing.targetDeviceId)
+                        .update(
+                            mapOf(
+                                "paired" to true,
+                                "status" to DeviceStatus.ONLINE.name,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                                "lastActiveAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                } catch (_: Exception) {
+                }
+            }
             appendAuditLog(
                 deviceId = pairing.targetDeviceId.ifBlank { pairing.id },
                 deviceName = pairing.deviceName,
@@ -572,21 +658,32 @@ class GuardLinkRepository(
         var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/pairings"
         return try {
             val uid = requireUserId()
-            val normalized = code.trim().uppercase()
+            ensureNetworkEnabled()
+            val normalized = code.uppercase().filter { it.isLetterOrDigit() }
             require(normalized.length in 6..12) { "Enter a valid 6-character pairing code." }
-            val query = userDoc(uid).collection("pairings")
-                .whereEqualTo("code", normalized)
-                .get()
-                .await()
+            val pairingsRef = userDoc(uid).collection("pairings").whereEqualTo("code", normalized)
+            val query = try {
+                withTimeoutOrNull(10_000L) { pairingsRef.get(Source.SERVER).await() }
+                    ?: pairingsRef.get().await()
+            } catch (_: Exception) {
+                pairingsRef.get().await()
+            }
             val match = query.documents.firstOrNull { it.getString("status") == "PENDING" }
             if (match == null) {
-                return Result.failure(IllegalArgumentException("No pending pairing code found for $normalized"))
+                val existingAny = query.documents.firstOrNull()
+                val msg = if (existingAny != null) {
+                    val status = existingAny.getString("status").orEmpty()
+                    "Code $normalized is already $status. Generate a new code in the Admin Panel."
+                } else {
+                    "Code $normalized not found on this Google account. Ensure both phones use the exact same Gmail."
+                }
+                return Result.failure(IllegalArgumentException(msg))
             }
             path = match.reference.path
             match.reference.update(
                 mapOf(
-                    "deviceName" to deviceName.take(100),
-                    "deviceModel" to model.take(100),
+                    "deviceName" to deviceName.ifBlank { "Android Device" }.take(100),
+                    "deviceModel" to model.ifBlank { "Android" }.take(100),
                     "targetDeviceId" to deviceId.take(128),
                     "status" to "APPROVED",
                     "updatedAt" to FieldValue.serverTimestamp()

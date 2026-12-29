@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LinkOff
@@ -63,7 +64,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -455,7 +458,18 @@ private fun PairingApprovalCard(
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            @Suppress("DEPRECATION")
+            val clipboard = LocalClipboardManager.current
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = {
+                        @Suppress("DEPRECATION")
+                        clipboard.setText(AnnotatedString(request.code))
+                    },
+                    modifier = Modifier.testTag("copy_pair_${request.id}")
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy pairing code", tint = MaterialTheme.colorScheme.primary)
+                }
                 IconButton(onClick = onReject, modifier = Modifier.testTag("reject_pair_${request.id}")) {
                     Icon(Icons.Rounded.Close, contentDescription = "Reject pairing", tint = MaterialTheme.colorScheme.error)
                 }

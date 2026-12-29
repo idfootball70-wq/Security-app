@@ -132,6 +132,8 @@ private fun AuthenticatedGuardLinkApp(
     val isAlertSoundPlaying by viewModel.isAlertSoundPlaying.collectAsStateWithLifecycle()
     val remoteCameraRequestFacing by viewModel.remoteCameraRequestFacing.collectAsStateWithLifecycle()
     val remoteScreenShareRequest by viewModel.remoteScreenShareRequest.collectAsStateWithLifecycle()
+    val pairingBusy by viewModel.pairingBusy.collectAsStateWithLifecycle()
+    val pairingFeedback by viewModel.pairingFeedback.collectAsStateWithLifecycle()
     val activeIncomingCommand by viewModel.activeIncomingCommand.collectAsStateWithLifecycle()
 
     val profileState by viewModel.userProfileState.collectAsStateWithLifecycle()
@@ -249,6 +251,9 @@ private fun AuthenticatedGuardLinkApp(
                     onRevokeSharedFolder = { viewModel.revokeSharedFolderAccess() },
                     onRevokeTrustedCommand = { viewModel.revokeTrustedCommandType(it) },
                     onClearAllTrustedCommands = { viewModel.clearAllTrustedCommandTypes() },
+                    pairingBusy = pairingBusy,
+                    pairingFeedback = pairingFeedback,
+                    onClearPairingFeedback = { viewModel.clearPairingFeedback() },
                     onVerifyPairingCode = { viewModel.verifyPairingCodeOnManagedDevice(it) },
                     onUpdateConsent = { field, enabled -> viewModel.updateConsentFlag(field, enabled) },
                     onStartCameraSession = { facing -> viewModel.startCameraSession(context, facing) },
