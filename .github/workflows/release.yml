@@ -83,6 +83,19 @@ jobs:
             echo "::warning::app/google-services.json not found. APK will compile, but add GOOGLE_SERVICES_JSON (or GOOGLE_SERVICES_JSON_BASE64) secret to enable Firebase Google Sign-In."
           fi
 
+          APP_ID=$(awk -F'"' '/applicationId[[:space:]]*=/{print $2; exit}' app/build.gradle.kts)
+          if [ -f "app/google-services.json" ]; then
+            if ! python3 -m json.tool app/google-services.json > /dev/null 2>&1; then
+              echo "::warning::app/google-services.json is not valid JSON. Check your GOOGLE_SERVICES_JSON secret. Removing invalid file so build can proceed."
+              rm -f app/google-services.json
+            elif [ -n "$APP_ID" ] && ! grep -q "\"$APP_ID\"" app/google-services.json; then
+              echo "::warning::GOOGLE_SERVICES_JSON does not include package '$APP_ID' yet! Update GOOGLE_SERVICES_JSON in GitHub Secrets with the latest app/google-services.json for Google Sign-In to work. Removing stale file so Gradle build can proceed."
+              rm -f app/google-services.json
+            else
+              echo "Verified app/google-services.json includes package '$APP_ID'."
+            fi
+          fi
+
       - name: Prepare signing configuration
         id: signing
         env:
@@ -132,11 +145,11 @@ jobs:
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ${{ steps.gradle_cmd.outputs.cmd }} assembleRelease bundleRelease --no-daemon --stacktrace
+        run: ${{ steps.gradle_cmd.outputs.cmd }} assembleRelease bundleRelease --no-daemon
 
       - name: Build Installable APK (Debug-signed fallback)
         if: steps.signing.outputs.mode == 'debug'
-        run: ${{ steps.gradle_cmd.outputs.cmd }} assembleDebug --no-daemon --stacktrace
+        run: ${{ steps.gradle_cmd.outputs.cmd }} assembleDebug --no-daemon
 
       - name: Collect release artifacts & resolve tag
         id: meta
